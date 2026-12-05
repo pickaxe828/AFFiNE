@@ -314,6 +314,40 @@ fn cases() -> Vec<Case> {
       ),
       vec![(rules::TEXT_TRUNCATION, "body")],
     ),
+    (
+      "resize handles are one-axis targets and narrow buttons still fail",
+      frame(
+        vec![
+          el("sash.column", 100.0, 0.0, 8.0, 700.0)
+            .with_interactive(true)
+            .with_cursor(CursorStyle::ResizeColumn),
+          el("sash.row", 0.0, 720.0, 390.0, 6.0)
+            .with_interactive(true)
+            .with_cursor(CursorStyle::ResizeRow),
+          el("sash.short", 120.0, 0.0, 8.0, 40.0)
+            .with_interactive(true)
+            .with_cursor(CursorStyle::ResizeColumn),
+          el("sash.thin", 140.0, 0.0, 4.0, 700.0)
+            .with_interactive(true)
+            .with_cursor(CursorStyle::ResizeColumn),
+          el("sash.crossways", 160.0, 0.0, 8.0, 700.0)
+            .with_interactive(true)
+            .with_cursor(CursorStyle::ResizeRow),
+          el("bar.no_cursor", 180.0, 0.0, 8.0, 700.0).with_interactive(true),
+          el("button.small", 200.0, 0.0, 18.0, 28.0)
+            .with_interactive(true)
+            .with_cursor(CursorStyle::Pointer),
+        ],
+        &[],
+      ),
+      vec![
+        (rules::MIN_HIT_TARGET, "sash.short"),
+        (rules::MIN_HIT_TARGET, "sash.thin"),
+        (rules::MIN_HIT_TARGET, "sash.crossways"),
+        (rules::MIN_HIT_TARGET, "bar.no_cursor"),
+        (rules::MIN_HIT_TARGET, "button.small"),
+      ],
+    ),
   ]
 }
 

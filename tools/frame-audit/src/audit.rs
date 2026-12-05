@@ -11,6 +11,10 @@ const ALIGN_TOLERANCE: f32 = 0.5;
 const MIN_RADIUS_STEP: f32 = 4.0;
 /// Smallest interactive target, in logical pixels.
 const MIN_HIT_TARGET: f32 = 24.0;
+/// Smallest thickness and length of a resize handle that is dragged along
+/// one axis only, in logical pixels.
+const MIN_RESIZE_THICKNESS: f32 = 6.0;
+const MIN_RESIZE_LENGTH: f32 = 48.0;
 
 /// Rule identifiers reported in [`AuditViolation::rule`].
 pub mod rules {
@@ -19,7 +23,8 @@ pub mod rules {
   /// An invisible element is interactive, or the renderer's hit test
   /// delivered a point to it.
   pub const ZERO_OPACITY_HIT_THROUGH: &str = "zero-opacity-hit-through";
-  /// Interactive element smaller than 24 x 24.
+  /// Interactive element smaller than 24 x 24, unless it is a resize handle
+  /// at least 6 thick and 48 long.
   pub const MIN_HIT_TARGET: &str = "min-hit-target";
   /// Negative radius, or an inner radius above `max(R_outer - padding, 4)`.
   pub const CONCENTRIC_CORNER_RADIUS: &str = "concentric-corner-radius";
@@ -129,7 +134,13 @@ fn element_rules(snapshot: &FrameSnapshot, el: &DebugElementSnapshot, out: &mut 
   }
 
   let min_hit_target = minimum_hit_target(snapshot, el);
-  if el.interactive && (b.width < min_hit_target || b.height < min_hit_target) {
+  let (thickness, length) = match el.cursor {
+    Some(CursorStyle::ResizeColumn) => (b.width, b.height),
+    Some(CursorStyle::ResizeRow) => (b.height, b.width),
+    _ => (0.0, 0.0),
+  };
+  let resize_handle = thickness >= MIN_RESIZE_THICKNESS && length >= MIN_RESIZE_LENGTH;
+  if el.interactive && !resize_handle && (b.width < min_hit_target || b.height < min_hit_target) {
     push(
       out,
       rules::MIN_HIT_TARGET,

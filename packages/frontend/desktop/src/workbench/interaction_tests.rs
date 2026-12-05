@@ -855,3 +855,76 @@ mod favorite_folder {
         assert_eq!(top_gap(), px(32.0));
     }
 }
+
+#[cfg(test)]
+mod web_parity {
+    use super::*;
+
+    #[test]
+    fn resize_handles_and_split_indicator_leave_neighbor_controls_clickable() {
+        let app = Workbench::new(1440, 900);
+        app.shell(|view, _, cx| {
+            view.state.open_doc_in_split("doc-sync");
+            cx.notify();
+        });
+        app.window.request_frame();
+        for id in ["desktop.sidebar.resize", "desktop.split.resize"] {
+            let handle = app.bounds(id);
+            for x in [handle.left() - px(1.0), handle.right() + px(1.0)] {
+                let position = point(x, handle.center().y);
+                app.down(position);
+                app.shell(|view, _, _| assert!(view.resize.is_none(), "{id} at {x:?}"));
+                app.up(position);
+            }
+        }
+        let frame = app.shell(|_, window, _| window.frame_snapshot().clone());
+        for prefix in ["desktop.topbar.", "desktop.pane.1.topbar."] {
+            let indicator = frame.elements[&format!("{prefix}split_indicator")].bounds;
+            assert_eq!(indicator.height, 24.0, "{prefix}");
+            for (id, el) in frame.elements.range(prefix.to_owned()..) {
+                if !id.starts_with(prefix) {
+                    break;
+                }
+                let b = el.bounds;
+                let (cx, cy) = (b.x + b.width / 2.0, b.y + b.height / 2.0);
+                assert!(
+                    !el.interactive
+                        || id.ends_with("split_indicator")
+                        || cx < indicator.x
+                        || cx >= indicator.right()
+                        || cy < indicator.y
+                        || cy >= indicator.bottom(),
+                    "the split indicator {indicator:?} covers the center of {id} {b:?}"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn alt_s_switches_mode_only_when_it_types_no_non_ascii_character() {
+        use crate::DocViewMode;
+
+        let app = Workbench::new(1280, 800);
+        let mode = || app.shell(|view, _, _| view.state.split.active().active_mode());
+        for (keystroke, switches) in [
+            ("alt-s", true),
+            ("alt-s->s", true),
+            ("alt-s->ß", false),
+            ("alt-s->ś", false),
+        ] {
+            app.shell(|view, _, cx| {
+                view.state.split.active_mut().set_mode(DocViewMode::Page);
+                cx.notify();
+            });
+            app.window.request_frame();
+            app.focus_paragraph(false);
+            app.key(keystroke);
+            let expected = if switches {
+                DocViewMode::Edgeless
+            } else {
+                DocViewMode::Page
+            };
+            assert_eq!(mode(), expected, "{keystroke}");
+        }
+    }
+}

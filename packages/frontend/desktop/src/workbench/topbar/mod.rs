@@ -317,37 +317,65 @@ pub(super) fn render_detail_header(
     let pane_id = pane.id;
     let split_indicator = split_visible.then(|| {
         let active = shell.state.split.active_pane == index;
-        let indicator = button(
-            id("split_indicator"),
-            false,
-            palette,
-            cx.listener(move |this, _, _, cx| {
-                if let Some(index) = this
-                    .state
-                    .split
-                    .panes
-                    .iter()
-                    .position(|pane| pane.id == pane_id)
-                {
-                    this.state.split.focus_pane(index);
-                    cx.notify();
-                }
-            }),
-        )
-        .w(px(36.0))
-        .h(px(if journal || route == &DesktopRoute::Journals {
-            6.0
+        let compact = journal || route == &DesktopRoute::Journals;
+        let group = SharedString::from(format!("split-indicator-{index}"));
+        // The journal week picker leaves only a 6 px strip, so there the dots take no
+        // pointer input: a press on them reaches the pane, which focuses on any press.
+        // Elsewhere the target takes the Web minimum width of 120 px, so it stays clear of
+        // the header buttons. It keeps the dots where the 12 px strip centered them and
+        // colors them on hover.
+        let indicator = if compact {
+            let ControlId { element, snapshot } = id("split_indicator");
+            div()
+                .id(element)
+                .snapshot(snapshot, Some("desktop.workbench.topbar"))
+                .w(px(36.0))
+                .h(px(6.0))
+                .rounded(px(6.0))
+                .flex()
+                .items_center()
+                .justify_center()
+                .hover(move |s| s.bg(palette.bg_hover))
         } else {
-            12.0
-        }))
-        .occlude()
+            button_with_hover(
+                id("split_indicator"),
+                false,
+                ui::transparent_black(),
+                palette,
+                cx.listener(move |this, _, _, cx| {
+                    if let Some(index) = this
+                        .state
+                        .split
+                        .panes
+                        .iter()
+                        .position(|pane| pane.id == pane_id)
+                    {
+                        this.state.split.focus_pane(index);
+                        cx.notify();
+                    }
+                }),
+            )
+            .group(group.clone())
+            .w(px(120.0))
+            .h(px(24.0))
+            .items_start()
+            .pt(px(4.5))
+            .occlude()
+        }
         .gap(px(3.0))
         .children((0..3).map(|_| {
-            div().w(px(3.0)).h(px(3.0)).rounded(px(1.5)).bg(if active {
-                palette.accent
-            } else {
-                palette.border_strong
-            })
+            div()
+                .w(px(3.0))
+                .h(px(3.0))
+                .rounded(px(1.5))
+                .bg(if active {
+                    palette.accent
+                } else {
+                    palette.border_strong
+                })
+                .when(!compact, |dot| {
+                    dot.group_hover(group.clone(), move |s| s.bg(palette.accent))
+                })
         }));
         div()
             .absolute()

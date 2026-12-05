@@ -435,7 +435,10 @@ impl DesktopShellView {
         }
 
         let modifiers = event.keystroke.modifiers;
-        if key == "s" && modifiers.alt && modifiers.number_of_modifiers() == 1 {
+        // Like Web, let Alt+S type a non-ASCII character such as `ß` or `ś`.
+        let typed = event.keystroke.key_char.as_deref().unwrap_or("");
+        let types_non_ascii = typed.chars().count() == 1 && typed.chars().all(|c| c > '\x7e');
+        if key == "s" && modifiers.alt && modifiers.number_of_modifiers() == 1 && !types_non_ascii {
             let pane = self.state.split.active();
             if pane
                 .active_route()

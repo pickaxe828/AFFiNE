@@ -219,7 +219,7 @@ pub(super) fn quick_actions(
             button(
                 "desktop.sidebar.new_doc_options",
                 CHEVRON_DOWN_SVG,
-                18.0,
+                24.0,
                 palette,
             )
             .when_some(trigger_bounds.clone(), |el, bounds| {

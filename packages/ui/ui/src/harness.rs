@@ -127,12 +127,12 @@ mod active {
 
     /// Zero-cost no-op frame snapshot collector used when the `harness` feature is disabled.
     #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
-    pub struct FrameSnapshot;
+    pub struct FrameSnapshot(());
 
     impl FrameSnapshot {
         #[inline]
         pub fn new(_width: f32, _height: f32, _scale_factor: f32) -> Self {
-            Self
+            Self(())
         }
 
         #[inline]

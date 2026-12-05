@@ -277,6 +277,9 @@ export const ZERO_IN_PRODUCTION = Object.freeze([
   'desktop.settings.delete_workspace_confirm.title',
   'desktop.settings.storage.export',
   'desktop.trash.select.',
+  'desktop.sidebar.fav_doc.',
+  'desktop.sidebar.fav_folder.',
+  'desktop.sidebar.fav_group.',
 ]);
 
 const WASM_MAGIC = new Uint8Array([0x00, 0x61, 0x73, 0x6d]);

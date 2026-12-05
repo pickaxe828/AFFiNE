@@ -255,6 +255,12 @@ const SETTINGS_AND_TRASH_SELECT_PREFIXES = [
   'desktop.trash.select.',
 ];
 
+const FAVORITE_ROW_PREFIXES = [
+  'desktop.sidebar.fav_doc.',
+  'desktop.sidebar.fav_folder.',
+  'desktop.sidebar.fav_group.',
+];
+
 const NON_OVERLAPPING_PREFIXES = new Set([
   'desktop.explorer.display.body',
   'desktop.explorer.display.icon',
@@ -264,6 +270,7 @@ const NON_OVERLAPPING_PREFIXES = new Set([
   'desktop.trash_prompt.title',
   ...DISPLAY_AND_LINK_PICKER_PREFIXES,
   ...SETTINGS_AND_TRASH_SELECT_PREFIXES,
+  ...FAVORITE_ROW_PREFIXES,
 ]);
 
 /**
@@ -363,8 +370,8 @@ test('rejects bare snapshot container IDs in Wasm Data segments', () => {
   }
 });
 
-test('verifies all 257 live prefixes including desktop production sources', () => {
-  assert.equal(ZERO_IN_PRODUCTION.length, 257);
+test('verifies all 260 live prefixes including desktop production sources', () => {
+  assert.equal(ZERO_IN_PRODUCTION.length, 260);
   const firstBatchAdditions = ZERO_IN_PRODUCTION.slice(81, 175);
   assert.deepEqual(
     firstBatchAdditions,
@@ -407,7 +414,7 @@ test('verifies all 257 live prefixes including desktop production sources', () =
     ZERO_IN_PRODUCTION.slice(246, 250),
     DISPLAY_AND_LINK_PICKER_PREFIXES
   );
-  const settingsAndTrashAdditions = ZERO_IN_PRODUCTION.slice(250);
+  const settingsAndTrashAdditions = ZERO_IN_PRODUCTION.slice(250, 257);
   assert.deepEqual(
     settingsAndTrashAdditions,
     SETTINGS_AND_TRASH_SELECT_PREFIXES,
@@ -417,6 +424,17 @@ test('verifies all 257 live prefixes including desktop production sources', () =
     settingsAndTrashAdditions,
     [...settingsAndTrashAdditions].sort(),
     'Settings and trash select prefixes must stay sorted lexicographically'
+  );
+  const favoriteRowAdditions = ZERO_IN_PRODUCTION.slice(257);
+  assert.deepEqual(
+    favoriteRowAdditions,
+    FAVORITE_ROW_PREFIXES,
+    'Favorite row prefixes must match appended order'
+  );
+  assert.deepEqual(
+    favoriteRowAdditions,
+    [...favoriteRowAdditions].sort(),
+    'Favorite row prefixes must stay sorted lexicographically'
   );
   assert.equal(
     new Set(ZERO_IN_PRODUCTION).size,
@@ -473,6 +491,7 @@ test('verifies all 257 live prefixes including desktop production sources', () =
     ...SHELL_CONTAINER_AND_DIALOG_PREFIXES,
     ...DISPLAY_AND_LINK_PICKER_PREFIXES,
     ...SETTINGS_AND_TRASH_SELECT_PREFIXES,
+    ...FAVORITE_ROW_PREFIXES,
   ]) {
     for (const existing of ZERO_IN_PRODUCTION) {
       if (existing === prefix) continue;
@@ -496,7 +515,7 @@ test('verifies all 257 live prefixes including desktop production sources', () =
     true,
     `Missing prefixes in repo: ${result.missing.join(', ')}`
   );
-  assert.equal(Object.keys(result.counts).length, 257);
+  assert.equal(Object.keys(result.counts).length, 260);
   for (const prefix of [
     ...DESKTOP_PREFIXES,
     ...NEW_DESKTOP_PREFIXES,
@@ -507,6 +526,7 @@ test('verifies all 257 live prefixes including desktop production sources', () =
     ...SHELL_CONTAINER_AND_DIALOG_PREFIXES,
     ...DISPLAY_AND_LINK_PICKER_PREFIXES,
     ...SETTINGS_AND_TRASH_SELECT_PREFIXES,
+    ...FAVORITE_ROW_PREFIXES,
   ]) {
     assert.ok(
       result.counts[prefix] >= 1,
@@ -713,7 +733,7 @@ test('fails CLI gate on desktop prefixes in Section 11 and ignores custom/code s
       encoding: 'utf8',
     });
     assert.equal(passRun.status, 0, passRun.stderr);
-    assert.match(passRun.stdout, /257\/257 prefixes at 0/);
+    assert.match(passRun.stdout, /260\/260 prefixes at 0/);
 
     const desktopOnlyOptWasm = join(dir, 'affine_desktop_bg.opt.wasm');
     writeFileSync(
@@ -726,7 +746,7 @@ test('fails CLI gate on desktop prefixes in Section 11 and ignores custom/code s
       { encoding: 'utf8' }
     );
     assert.equal(singleRun.status, 0, singleRun.stderr);
-    assert.match(singleRun.stdout, /257\/257 prefixes at 0/);
+    assert.match(singleRun.stdout, /260\/260 prefixes at 0/);
     assert.match(singleRun.stdout, /affine_desktop_bg\.opt\.wasm/);
   } finally {
     rmSync(dir, { recursive: true, force: true });

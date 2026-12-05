@@ -344,11 +344,17 @@ impl RenderOnce for CalendarView {
             };
             let size_factor = ((width - 180.0) / 180.0).clamp(0.0, 1.0);
             let cell_width = (20.0 + 14.0 * size_factor).floor();
-            let arrow_width = (14.0 + 10.0 * size_factor).floor();
             let today_width = (46.0 + 8.0 * size_factor).floor();
             let gap = 2.0;
-            let reserve =
-                2.0 * arrow_width + gap + if show_today { today_width + gap } else { 0.0 };
+            let today_reserve = if show_today { today_width + gap } else { 0.0 };
+            // Web shows the arrows as 24 px icon buttons. Only a picker too narrow for them,
+            // Today, and one day scales them down.
+            let arrow_width = if width >= 48.0 + gap + today_reserve + cell_width + gap {
+                24.0
+            } else {
+                (14.0 + 10.0 * size_factor).floor()
+            };
+            let reserve = 2.0 * arrow_width + gap + today_reserve;
             let count = (((width - reserve) / (cell_width + gap)) as i64).clamp(1, 7);
             let start = week_start(day);
             let first = (day - count / 2).clamp(start, start + 7 - count);

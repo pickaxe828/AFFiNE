@@ -164,6 +164,13 @@ fn setup_states() -> Vec<(&'static str, Box<dyn Fn(&mut DesktopAppState)>)> {
             }),
         ),
         (
+            "split-journals",
+            Box::new(|s| {
+                s.open_doc_in_split("doc-sync");
+                s.navigate_active_pane(DesktopRoute::Journals);
+            }),
+        ),
+        (
             "quick-search",
             Box::new(|s| {
                 s.open_quick_search();

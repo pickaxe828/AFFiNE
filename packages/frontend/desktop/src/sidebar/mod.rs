@@ -165,13 +165,11 @@ pub(crate) fn route_row(
     palette: DesktopPalette,
     cx: &Context<DesktopShellView>,
 ) -> ui::Stateful<ui::Div> {
-    nav_row(id, icon, label, selected, palette)
-        .snapshot(id, Some("desktop.sidebar"))
-        .on_click(cx.listener(move |this, _, window, cx| {
-            this.state.navigate_active_pane(route.clone());
-            close_drawer(&mut this.state.sidebar, window);
-            cx.notify();
-        }))
+    nav_row(id, icon, label, selected, palette).on_click(cx.listener(move |this, _, window, cx| {
+        this.state.navigate_active_pane(route.clone());
+        close_drawer(&mut this.state.sidebar, window);
+        cx.notify();
+    }))
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -217,11 +215,16 @@ pub(crate) fn render_sidebar(
                 _ => ("desktop.sidebar.journals", "Journals"),
             };
             route_row(id, icon, label, route, selected, palette, cx)
+                .snapshot(id, Some("desktop.sidebar"))
         }));
     let (scroll, max_scroll) = (sidebar.scroll_y, rows.max_scroll());
     let thumb_height = (tree_height * tree_height / (tree_height + max_scroll)).max(16.0);
     let body = div()
         .id("desktop.sidebar.scroll")
+        .snapshot(
+            ui::snap_id!("desktop.sidebar.scroll"),
+            Some("desktop.sidebar"),
+        )
         .relative()
         .flex_1()
         .min_h_0()

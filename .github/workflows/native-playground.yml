@@ -765,8 +765,8 @@ jobs:
               cmp -s "$f1" "$f2"
               count=$((count + 1))
             done
-            echo "Desktop gallery verified: $count/14 PNGs byte-identical"
-            test "$count" -eq 14
+            echo "Desktop gallery verified: $count/16 PNGs byte-identical"
+            test "$count" -eq 16
           }
           if [ "${DESKTOP_LEAF_ONLY:-false}" = "true" ]; then
             cargo build --locked --profile test -p affine-desktop --bin desktop-harness --features affine-desktop/harness

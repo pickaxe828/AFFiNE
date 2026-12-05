@@ -93,6 +93,10 @@ pub enum CursorStyle {
   Text,
   Grab,
   NotAllowed,
+  /// Drags a vertical edge sideways (a column or pane resize handle).
+  ResizeColumn,
+  /// Drags a horizontal edge up or down (a row resize handle).
+  ResizeRow,
 }
 
 /// Laid-out text evidence in absolute logical pixels.

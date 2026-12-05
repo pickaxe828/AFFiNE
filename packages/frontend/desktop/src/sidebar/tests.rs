@@ -1566,11 +1566,10 @@ mod others_and_footer {
     use super::*;
 
     #[test]
-    fn sidebar_others_places_import_below_trash_and_keeps_bottom_clearance_above_settings_divider()
-    {
+    fn sidebar_others_scrolls_import_below_trash_into_view_above_settings_divider() {
         use crate::SidebarSection;
 
-        for (width, height) in [(1280, 800), (390, 720)] {
+        for (width, height) in [(1280, 800), (1280, 720), (390, 720)] {
             let app = TestShell::at_size(width, height, false);
             if !app.shell(|view, _, _| view.state.sidebar.open) {
                 app.click("desktop.topbar.sidebar_toggle");
@@ -1603,6 +1602,13 @@ mod others_and_footer {
                 let import = elements["desktop.sidebar.import"].bounds;
                 let settings = elements["desktop.sidebar.settings"].bounds;
                 let sidebar = elements["desktop.sidebar"].bounds;
+                let scroll = elements["desktop.sidebar.scroll"].bounds;
+                for row in [trash, import] {
+                    assert!(
+                        row.y >= scroll.y && row.bottom() <= scroll.bottom(),
+                        "{row:?}"
+                    );
+                }
                 assert!(import.y > trash.y);
                 assert_eq!(import.y, trash.y + trash.height + 2.0);
                 assert!(import.y + import.height <= settings.y - 5.0 - 8.0 + 0.5);

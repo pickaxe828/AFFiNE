@@ -54,6 +54,7 @@ pub(super) fn render_row(
             palette,
             cx,
         )
+        .snapshot("desktop.sidebar.trash", Some("desktop.sidebar.scroll"))
         .into_any_element(),
         SidebarRow::Import => nav_row(
             "desktop.sidebar.import",
@@ -64,7 +65,7 @@ pub(super) fn render_row(
         )
         .snapshot(
             ui::snap_id!("desktop.sidebar.import"),
-            Some("desktop.sidebar"),
+            Some("desktop.sidebar.scroll"),
         )
         .when(presentation.readonly, |el| el.opacity(0.3))
         .when(!presentation.readonly, |el| {
@@ -352,7 +353,7 @@ impl RowPresentation<'_, '_> {
             .children(action.map(|(id, label)| {
                 div()
                     .id(id)
-                    .snapshot(id, Some("desktop.sidebar"))
+                    .snapshot(id, Some("desktop.sidebar.scroll"))
                     .mt(px(8.0))
                     .h(px(30.0))
                     .px(px(8.0))
@@ -425,10 +426,10 @@ impl RowPresentation<'_, '_> {
         let arrow = disclosure(self.sidebar.expanded_sections.contains(&section));
         let row = div()
             .id(key.element_id())
-            .snapshot(snap_id, Some("desktop.sidebar"))
+            .snapshot(snap_id, Some("desktop.sidebar.scroll"))
             .w_full()
-            .h(px(20.0))
-            .mt(px(4.0))
+            .h(px(24.0))
+            .pt(px(4.0))
             .flex_shrink(0.0)
             .flex()
             .items_center()
@@ -514,7 +515,7 @@ impl RowPresentation<'_, '_> {
             matches!(self.active_route, DesktopRoute::Doc(id) if id == &doc_id),
             palette.hover_color,
         )
-        .snapshot(snap_id, Some("desktop.sidebar"))
+        .snapshot(snap_id, Some("desktop.sidebar.scroll"))
         .pl(px(indent(depth)))
         .child(disclosure)
         .child(title_label(doc.title.clone(), palette));
@@ -553,7 +554,7 @@ impl RowPresentation<'_, '_> {
             self.active_route == &route,
             palette.hover_color,
         )
-        .snapshot(snap_id, Some("desktop.sidebar"))
+        .snapshot(snap_id, Some("desktop.sidebar.scroll"))
         .child(disclosure)
         .child(title_label(label, palette));
         let row = self.bind_route_open(row, route, false);
@@ -636,7 +637,7 @@ impl RowPresentation<'_, '_> {
     ) -> ui::Stateful<ui::Div> {
         let palette = self.palette;
         let row = row_shell(key.element_id(), active, palette.hover_color)
-            .snapshot(snap_id, Some("desktop.sidebar"))
+            .snapshot(snap_id, Some("desktop.sidebar.scroll"))
             .pl(px(indent(depth)))
             .child(self.node_icon(key, icon, expanded))
             .when(!label.is_empty(), |el| {
@@ -716,13 +717,13 @@ impl RowPresentation<'_, '_> {
                 el.child(
                     self.action_button("add", target.clone(), true)
                         .size(px(24.0))
-                        .snapshot("desktop.sidebar.node.add", Some("desktop.sidebar")),
+                        .snapshot("desktop.sidebar.node.add", Some("desktop.sidebar.scroll")),
                 )
             })
             .child(
                 self.action_button("more", target, false)
                     .size(px(24.0))
-                    .snapshot("desktop.sidebar.node.more", Some("desktop.sidebar")),
+                    .snapshot("desktop.sidebar.node.more", Some("desktop.sidebar.scroll")),
             )
         })
     }
