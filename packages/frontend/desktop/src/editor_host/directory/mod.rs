@@ -210,6 +210,7 @@ impl DesktopDirectory {
         let Catalog {
             scanned, probes, ..
         } = &mut *catalog;
+        probes.begin_synced_pass();
         let mut checked_stamp = false;
         let mut visited = HashSet::new();
         let mut pending: VecDeque<_> = roots.into_iter().map(|id| (id.to_owned(), 0)).collect();
@@ -1588,6 +1589,301 @@ mod tests {
         assert_eq!(moved.len(), 1);
         assert_eq!(moved[0].delta, delta);
         drop(reopened);
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[tokio::test]
+    async fn split_pane_cold_navigation_keeps_cached_cold_probes_with_zero_rescans() {
+        let (store, sqlite, dir) = cold_workspace(
+            "split-cold-nav",
+            &[("reference", surface_reference())],
+            SCALE_DOCS,
+            true,
+        )
+        .await;
+        COLD_READS.take();
+        let (platform, app, handle, window, _) = open_reference_window(store);
+        assert_eq!(COLD_READS.take(), 0);
+        let inspect = || {
+            app.update(|cx| {
+                handle
+                    .update(cx, |shell, _, _| {
+                        let st = shell.state();
+                        let directory =
+                            &shell.editor_host().directories[&st.store.active_workspace().id];
+                        (
+                            st.store.derived.meta_rev,
+                            hydrated_count(&st.store),
+                            st.split.is_split(),
+                            directory.catalog.borrow().probes.surface_targets.len(),
+                        )
+                    })
+                    .unwrap()
+            })
+        };
+
+        // Initial background drain probes all 1,000 cold candidates once.
+        window.request_frame();
+        platform.run_until_parked();
+        window.request_frame();
+        platform.run_until_parked();
+        assert_eq!(COLD_READS.take(), SCALE_DOCS);
+        let (rev0, hydrated0, split0, cached0) = inspect();
+        assert_eq!((hydrated0, split0, cached0), (1, false, SCALE_DOCS));
+
+        // Open 3 unrelated cold documents in the right split pane, then revisit 2 warm ones.
+        let steps = [
+            ("cold-0000", true, 2),
+            ("cold-0001", false, 3),
+            ("cold-0002", false, 4),
+            ("cold-0001", false, 4),
+            ("cold-0002", false, 4),
+        ];
+        let mut prev_rev = rev0;
+        for (idx, &(id, split_open, expected_hydrated)) in steps.iter().enumerate() {
+            app.update(|cx| {
+                handle
+                    .update(cx, |shell, _, cx| {
+                        if split_open {
+                            shell.state_mut().open_doc_in_split(id);
+                        } else {
+                            shell.state_mut().open_doc_in_active_pane(id);
+                        }
+                        cx.notify();
+                    })
+                    .unwrap();
+            });
+            window.request_frame();
+            platform.run_until_parked();
+            window.request_frame();
+            platform.run_until_parked();
+            let reads = COLD_READS.take();
+            let (rev, hydrated, is_split, cached) = inspect();
+            assert!(is_split, "step {idx}: split pane remains active");
+            assert_eq!(hydrated, expected_hydrated, "step {idx}: hydrated count");
+            assert!(
+                cached >= SCALE_DOCS - 3,
+                "step {idx}: cached cold targets should not be wiped ({cached})"
+            );
+            if idx < 3 {
+                assert!(
+                    rev > prev_rev,
+                    "step {idx}: summary hydration bumped meta_rev"
+                );
+            }
+            assert_eq!(reads, 0, "step {idx}: zero extra cold probe reads");
+            prev_rev = rev;
+        }
+
+        drop((platform, app, handle, window));
+        sqlite.close().await;
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[tokio::test]
+    async fn sqlite_busy_read_retries_with_backoff_and_recovers_after_unlock() {
+        use std::{
+            io::{BufRead, BufReader},
+            process::{Command, Stdio},
+        };
+
+        let blocks = [
+            ("reference", surface_reference()),
+            (
+                "synced",
+                BlockSpec::EmbedSyncedDoc {
+                    page_id: "cold-0000".into(),
+                    caption: String::new(),
+                },
+            ),
+        ];
+        let (original, sqlite, dir) = cold_workspace("busy-read-retry", &blocks, 2, true).await;
+        const OWNER: &str = "cold-0001";
+        let backing = original.sqlite_backing.as_ref().unwrap();
+        let mut page = PageDocSession::new(OWNER, 32).unwrap();
+        page.apply_remote_update_v1(&backing.load_doc_update(OWNER).unwrap().unwrap())
+            .unwrap();
+        let base = page.encode_state_vector_v1().unwrap();
+        add_surface_target(&mut page);
+        sqlite
+            .persist_doc_update(OWNER, &page.encode_diff_v1(&base).unwrap(), 2_000)
+            .await
+            .unwrap();
+
+        let path = dir.join("backup.affine");
+        let copy = Command::new("python3")
+            .args([
+                "-c",
+                "import sys,sqlite3; a=sqlite3.connect(sys.argv[1]); b=sqlite3.connect(sys.argv[2]); a.backup(b); b.execute('PRAGMA journal_mode=DELETE'); b.close(); a.close()",
+                sqlite.storage().path(),
+                path.to_str().unwrap(),
+            ])
+            .output()
+            .unwrap();
+        assert!(copy.status.success(), "{copy:?}");
+
+        let (mut store, _) = crate::sqlite_loader::open_sqlite_workspace(&path).unwrap();
+        assert!(store.ensure_doc_hydrated("open").unwrap());
+        let backing = store.sqlite_backing.clone().unwrap();
+        let directory = DesktopDirectory::new(store.active_workspace().id.clone());
+        let stamp = SqliteDiskStamp::read(&path);
+        let generation = store.derived.meta_rev;
+
+        let lock_db = || {
+            let mut lock = Command::new("python3")
+                .args([
+                    "-u",
+                    "-c",
+                    "import sys,sqlite3; db=sqlite3.connect(sys.argv[1]); db.execute('BEGIN EXCLUSIVE'); print('locked'); sys.stdin.readline(); db.rollback(); db.close()",
+                    path.to_str().unwrap(),
+                ])
+                .stdin(Stdio::piped())
+                .stdout(Stdio::piped())
+                .spawn()
+                .unwrap();
+            let mut ready = String::new();
+            BufReader::new(lock.stdout.take().unwrap())
+                .read_line(&mut ready)
+                .unwrap();
+            assert_eq!(ready.trim(), "locked");
+            lock
+        };
+
+        // 1. Transient SQLITE_BUSY during lock must not permanently negative-cache candidates.
+        let mut lock = lock_db();
+        assert!(backing.load_doc_update(OWNER).is_err());
+        COLD_READS.take();
+        let mut miss = directory.load_known_docs(&mut store, ["open"]);
+        assert_eq!(COLD_READS.take(), 1);
+        let reads = directory.finish_surface_probes(&mut store, &mut miss);
+        assert_eq!(reads, 2);
+        assert_eq!(COLD_READS.take(), 2);
+        assert_eq!(hydrated_count(&store), 1);
+        assert_eq!(miss, HashSet::from([SURFACE_TARGET.into()]));
+        drop(lock.stdin.take());
+        assert!(lock.wait().unwrap().success());
+
+        assert!(stamp == SqliteDiskStamp::read(&path));
+        assert_eq!(generation, store.derived.meta_rev);
+
+        // 2. Zero-write unlock recovers both the synced child and surface owner on refresh 0.
+        for refresh in 0..3 {
+            let mut miss = directory.load_known_docs(&mut store, ["open"]);
+            let reads = directory.finish_surface_probes(&mut store, &mut miss);
+            assert_eq!(hydrated_count(&store), 3, "refresh {refresh}");
+            assert!(miss.is_empty(), "refresh {refresh}");
+            if refresh == 0 {
+                assert_eq!(reads, 1);
+                assert_eq!(COLD_READS.take(), 2);
+            } else {
+                assert_eq!(reads, 0);
+                assert_eq!(COLD_READS.take(), 0);
+            }
+        }
+
+        drop((store, original));
+
+        // 3. Long-lived SQLITE_BUSY locks back off across passes and still recover after unlock.
+        let (mut backoff_store, _) = crate::sqlite_loader::open_sqlite_workspace(&path).unwrap();
+        assert!(backoff_store.ensure_doc_hydrated("open").unwrap());
+        let backoff_dir = DesktopDirectory::new(backoff_store.active_workspace().id.clone());
+        let mut lock = lock_db();
+        COLD_READS.take();
+        for round in 1..=6 {
+            let mut miss = backoff_dir.load_known_docs(&mut backoff_store, ["open"]);
+            let reads = backoff_dir.finish_surface_probes(&mut backoff_store, &mut miss);
+            let total_reads = COLD_READS.take();
+            assert_eq!(hydrated_count(&backoff_store), 1);
+            if matches!(round, 1 | 2 | 4) {
+                assert_eq!(reads, 2, "round {round}");
+                assert_eq!(total_reads, 3, "round {round}");
+            } else {
+                assert_eq!(reads, 0, "round {round} should back off");
+                assert_eq!(total_reads, 0, "round {round} should back off");
+            }
+        }
+        drop(lock.stdin.take());
+        assert!(lock.wait().unwrap().success());
+
+        // Round 7 is still in backoff; round 8 retries and recovers all 3 docs; round 9 does 0.
+        for round in 7..=9 {
+            let mut miss = backoff_dir.load_known_docs(&mut backoff_store, ["open"]);
+            let reads = backoff_dir.finish_surface_probes(&mut backoff_store, &mut miss);
+            let total_reads = COLD_READS.take();
+            match round {
+                7 => {
+                    assert_eq!(reads, 0);
+                    assert_eq!(total_reads, 0);
+                    assert_eq!(hydrated_count(&backoff_store), 1);
+                    assert_eq!(miss, HashSet::from([SURFACE_TARGET.into()]));
+                }
+                8 => {
+                    assert_eq!(reads, 1);
+                    assert_eq!(total_reads, 2);
+                    assert_eq!(hydrated_count(&backoff_store), 3);
+                    assert!(miss.is_empty());
+                }
+                _ => {
+                    assert_eq!(reads, 0);
+                    assert_eq!(total_reads, 0);
+                    assert_eq!(hydrated_count(&backoff_store), 3);
+                    assert!(miss.is_empty());
+                }
+            }
+        }
+
+        drop(backoff_store);
+        sqlite.close().await;
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[tokio::test]
+    async fn in_flight_surface_batch_survives_unrelated_split_hydration() {
+        let (store, sqlite, dir) = cold_workspace(
+            "inflight-split-hydration",
+            &[("reference", surface_reference())],
+            SCALE_DOCS,
+            true,
+        )
+        .await;
+        COLD_READS.take();
+        let (platform, app, handle, window, _) = open_reference_window(store);
+        assert_eq!(COLD_READS.take(), 0);
+
+        // Hydrate the last cold doc in a split pane while the first batch is still in flight.
+        app.update(|cx| {
+            handle
+                .update(cx, |shell, _, cx| {
+                    let directory = &shell.editor_host().directories
+                        [&shell.state().store.active_workspace().id];
+                    assert!(directory.catalog.borrow().probes.running);
+                    shell.state_mut().open_doc_in_split("cold-0999");
+                    cx.notify();
+                })
+                .unwrap();
+        });
+        window.request_frame();
+        platform.run_until_parked();
+        window.request_frame();
+        platform.run_until_parked();
+
+        assert_eq!(COLD_READS.take(), SCALE_DOCS - 1);
+        app.update(|cx| {
+            handle
+                .update(cx, |shell, _, _| {
+                    let st = shell.state();
+                    let directory =
+                        &shell.editor_host().directories[&st.store.active_workspace().id];
+                    let probes = &directory.catalog.borrow().probes;
+                    assert!(!probes.running);
+                    assert_eq!(hydrated_count(&st.store), 2);
+                    assert_eq!(probes.surface_targets.len(), SCALE_DOCS - 1);
+                })
+                .unwrap();
+        });
+
+        drop((platform, app, handle, window));
+        sqlite.close().await;
         std::fs::remove_dir_all(dir).unwrap();
     }
 }

@@ -1,9 +1,9 @@
 //! Load known synced documents and probe cold surface candidates.
 
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 
 #[cfg(not(target_family = "wasm"))]
-use std::{collections::HashMap, rc::Rc};
+use std::rc::Rc;
 
 #[cfg(not(target_family = "wasm"))]
 use std::{
@@ -24,21 +24,22 @@ use super::{DesktopDirectory, surface_targets};
 
 #[derive(Default)]
 pub(super) struct Probes {
-    stamp: Option<ProbeStamp>,
+    meta_rev: Option<u64>,
     missing_synced: HashSet<String>,
+    synced_retries: HashMap<String, (u64, u8)>,
+    synced_pass: u64,
+    #[cfg(not(target_family = "wasm"))]
+    sqlite: Option<Option<SqliteDiskStamp>>,
     #[cfg(not(target_family = "wasm"))]
     pub(super) surface_targets: HashMap<String, HashSet<String>>,
+    #[cfg(not(target_family = "wasm"))]
+    surface_retries: HashMap<String, (u64, u8)>,
+    #[cfg(not(target_family = "wasm"))]
+    surface_pass: u64,
     #[cfg(not(target_family = "wasm"))]
     pub(super) running: bool,
     #[cfg(not(target_family = "wasm"))]
     completed: Option<BatchResult>,
-}
-
-#[derive(Clone, PartialEq, Eq)]
-struct ProbeStamp {
-    meta_rev: u64,
-    #[cfg(not(target_family = "wasm"))]
-    sqlite: Option<SqliteDiskStamp>,
 }
 
 #[cfg(not(target_family = "wasm"))]
@@ -64,25 +65,60 @@ pub(super) struct WalFrames {
     last_checksum: Option<[u8; 8]>,
 }
 
+fn record_retry(retries: &mut HashMap<String, (u64, u8)>, id: &str, pass: u64) {
+    if let Some((next_pass, attempts)) = retries.get_mut(id) {
+        *attempts = attempts.saturating_add(1);
+        let stride = 1u64 << u32::from(attempts.saturating_sub(1).min(8));
+        *next_pass = pass.saturating_add(stride);
+        return;
+    }
+    retries.insert(id.to_owned(), (pass.saturating_add(1), 1));
+}
+
 impl Probes {
+    pub(super) fn begin_synced_pass(&mut self) {
+        #[cfg(not(target_family = "wasm"))]
+        if self.completed.is_some() {
+            return;
+        }
+        self.synced_pass += 1;
+    }
+
     fn check_stamp(&mut self, store: &DesktopDocStore, checked: &mut bool) {
         if *checked {
             return;
         }
         *checked = true;
-        let stamp = ProbeStamp {
-            meta_rev: store.derived.meta_rev,
-            #[cfg(not(target_family = "wasm"))]
-            sqlite: store
-                .sqlite_backing
-                .as_ref()
-                .map(|backing| SqliteDiskStamp::read(&backing.path)),
-        };
-        if self.stamp.as_ref() != Some(&stamp) {
+        let meta_rev = store.derived.meta_rev;
+        let meta_changed = self.meta_rev != Some(meta_rev);
+        #[cfg(not(target_family = "wasm"))]
+        let sqlite = store
+            .sqlite_backing
+            .as_ref()
+            .map(|backing| SqliteDiskStamp::read(&backing.path));
+        #[cfg(not(target_family = "wasm"))]
+        let disk_changed = self.sqlite.as_ref() != Some(&sqlite);
+        #[cfg(target_family = "wasm")]
+        let disk_changed = false;
+
+        if meta_changed || disk_changed {
             self.missing_synced.clear();
-            #[cfg(not(target_family = "wasm"))]
+            self.synced_retries.clear();
+            self.meta_rev = Some(meta_rev);
+        }
+
+        #[cfg(not(target_family = "wasm"))]
+        if disk_changed {
             self.surface_targets.clear();
-            self.stamp = Some(stamp);
+            self.surface_retries.clear();
+            self.completed = None;
+            self.sqlite = Some(sqlite);
+        } else if meta_changed {
+            // Keep cold disk results for unhydrated docs across metadata revisions.
+            self.surface_targets
+                .retain(|id, _| store.get_doc(id).is_some_and(|entry| !entry.is_hydrated()));
+            self.surface_retries
+                .retain(|id, _| store.get_doc(id).is_some_and(|entry| !entry.is_hydrated()));
         }
     }
 
@@ -97,21 +133,42 @@ impl Probes {
             .is_some_and(|entry| entry.is_hydrated())
         {
             self.missing_synced.remove(doc_id);
+            self.synced_retries.remove(doc_id);
             return true;
         }
         self.check_stamp(store, checked_stamp);
-        if self.missing_synced.contains(doc_id) {
+        if self.missing_synced.contains(doc_id)
+            || self
+                .synced_retries
+                .get(doc_id)
+                .is_some_and(|&(next_pass, _)| self.synced_pass < next_pass)
+        {
             return false;
         }
         #[cfg(all(test, not(target_family = "wasm")))]
         if store.sqlite_backing.is_some() && store.get_doc(doc_id).is_some() {
             super::tests::record_cold_read();
         }
-        if store.ensure_doc_hydrated(doc_id) == Ok(true) {
-            return true;
+        match store.ensure_doc_hydrated(doc_id) {
+            Ok(true) => {
+                self.synced_retries.remove(doc_id);
+                true
+            }
+            Ok(false) => {
+                self.synced_retries.remove(doc_id);
+                self.missing_synced.insert(doc_id.to_owned());
+                false
+            }
+            Err(_) => {
+                if store.get_doc(doc_id).is_none_or(|entry| entry.is_loading()) {
+                    self.synced_retries.remove(doc_id);
+                    self.missing_synced.insert(doc_id.to_owned());
+                } else {
+                    record_retry(&mut self.synced_retries, doc_id, self.synced_pass);
+                }
+                false
+            }
         }
-        self.missing_synced.insert(doc_id.to_owned());
-        false
     }
 }
 
@@ -120,7 +177,7 @@ const SURFACE_BATCH: usize = 24;
 
 #[cfg(not(target_family = "wasm"))]
 struct SurfaceBatch {
-    stamp: ProbeStamp,
+    stamp: SqliteDiskStamp,
     backing: SqliteLazyBacking,
     candidates: Vec<String>,
     missing: HashSet<String>,
@@ -129,13 +186,13 @@ struct SurfaceBatch {
 #[cfg(not(target_family = "wasm"))]
 struct SurfaceProbe {
     id: String,
-    targets: HashSet<String>,
+    targets: Option<HashSet<String>>,
     owner: Option<(HashSet<String>, Vec<u8>)>,
 }
 
 #[cfg(not(target_family = "wasm"))]
 struct BatchResult {
-    stamp: ProbeStamp,
+    stamp: SqliteDiskStamp,
     probes: Vec<SurfaceProbe>,
 }
 
@@ -147,15 +204,17 @@ impl SurfaceBatch {
         for id in self.candidates {
             #[cfg(test)]
             super::tests::record_cold_read();
-            let bytes = self.backing.load_doc_update(&id).ok().flatten();
-            let targets = bytes
-                .as_deref()
-                .and_then(|bytes| cold_surface_targets(&id, bytes))
-                .unwrap_or_default();
-            let matches: HashSet<_> = missing.extract_if(|id| targets.contains(id)).collect();
-            let owner = bytes
-                .filter(|_| !matches.is_empty())
-                .map(|bytes| (matches, bytes));
+            let (targets, owner) = match self.backing.load_doc_update(&id) {
+                Ok(Some(bytes)) => {
+                    let targets = cold_surface_targets(&id, &bytes).unwrap_or_default();
+                    let matches: HashSet<_> =
+                        missing.extract_if(|id| targets.contains(id)).collect();
+                    let owner = (!matches.is_empty()).then_some((matches, bytes));
+                    (Some(targets), owner)
+                }
+                Ok(None) => (Some(HashSet::new()), None),
+                Err(_) => (None, None),
+            };
             probes.push(SurfaceProbe { id, targets, owner });
             if missing.is_empty() {
                 break;
@@ -179,12 +238,17 @@ impl Probes {
             return None;
         }
         let backing = store.sqlite_backing.as_ref()?;
+        let stamp = self.sqlite.as_ref()?.clone()?;
         let candidates: Vec<_> = store
             .views()
             .visible
             .iter()
             .filter(|id| {
                 store.get_doc(id).is_some_and(|entry| !entry.is_hydrated())
+                    && self
+                        .surface_retries
+                        .get(id.as_str())
+                        .is_none_or(|&(next_pass, _)| self.surface_pass >= next_pass)
                     && self
                         .surface_targets
                         .get(id.as_str())
@@ -197,7 +261,7 @@ impl Probes {
             return None;
         }
         Some(SurfaceBatch {
-            stamp: self.stamp.clone()?,
+            stamp,
             backing: backing.clone(),
             candidates,
             missing: missing.clone(),
@@ -210,16 +274,16 @@ impl Probes {
         missing: &mut HashSet<String>,
         batch: BatchResult,
     ) -> bool {
-        if self.stamp.as_ref() != Some(&batch.stamp) {
+        if self.sqlite.as_ref().and_then(Option::as_ref) != Some(&batch.stamp) {
             return false;
         }
         let mut hydrated = false;
-        for SurfaceProbe {
-            id,
-            mut targets,
-            owner,
-        } in batch.probes
-        {
+        for SurfaceProbe { id, targets, owner } in batch.probes {
+            let Some(mut targets) = targets else {
+                record_retry(&mut self.surface_retries, &id, self.surface_pass);
+                continue;
+            };
+            self.surface_retries.remove(&id);
             if let Some((selected, bytes)) = owner
                 && !selected.is_disjoint(missing)
                 && store
@@ -234,10 +298,6 @@ impl Probes {
                 }
             }
             self.surface_targets.insert(id, targets);
-        }
-        if hydrated && let Some(stamp) = &mut self.stamp {
-            // Hydration changes previews and backlinks. The cold candidate list is the same.
-            stamp.meta_rev = store.derived.meta_rev;
         }
         hydrated
     }
@@ -258,10 +318,11 @@ impl DesktopDirectory {
             return false;
         }
         probes.check_stamp(store, &mut false);
-        let hydrated = probes
-            .completed
-            .take()
-            .is_some_and(|batch| probes.merge_batch(store, missing, batch));
+        let completed = probes.completed.take();
+        if completed.is_none() && !probes.running {
+            probes.surface_pass += 1;
+        }
+        let hydrated = completed.is_some_and(|batch| probes.merge_batch(store, missing, batch));
         if let Some(batch) = probes.next_batch(store, missing) {
             probes.running = true;
             let catalog = Rc::downgrade(&self.catalog);
@@ -298,6 +359,7 @@ impl DesktopDirectory {
         let mut catalog = self.catalog.borrow_mut();
         let probes = &mut catalog.probes;
         probes.check_stamp(store, &mut false);
+        probes.surface_pass += 1;
         let mut reads = 0;
         while let Some(batch) = probes.next_batch(store, missing) {
             let result = batch.read();
