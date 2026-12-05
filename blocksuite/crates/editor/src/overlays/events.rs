@@ -352,7 +352,17 @@ pub enum OverlayEvent {
     CardAliasClick {
         field: super::CardAliasField,
         offset: usize,
+        shift: bool,
     },
+    /// Extend multiline card description selection while dragging the pointer.
+    CardAliasDragMove {
+        x: f32,
+        y: f32,
+    },
+    /// Finish pointer drag selection inside the card description field.
+    CardAliasDragEnd,
+    /// Scroll the multiline card description box vertically without moving its caret.
+    CardAliasScroll(f32),
     CardAliasReset,
     /// Dismiss the bookmark URL prompt without mutating the document.
     CloseBookmarkPrompt,

@@ -1177,4 +1177,567 @@ mod tests {
             assert_eq!(node.props["prop:description"], "1234?5678");
         });
     }
+
+    #[test]
+    fn card_alias_description_supports_multiline_nav_utf16_maxlength_ime_and_save() {
+        use blocksuite_editor::overlays::CardAliasField;
+        use ui::{EntityInputHandler, KeyDownEvent, Keystroke, Modifiers, audit_frame_snapshot};
+
+        let dispatch_key = |session: &Session, key: &str, shift: bool| {
+            session.frame();
+            session.platform.run_until_parked();
+            session
+                .headless
+                .dispatch_input(PlatformInput::KeyDown(KeyDownEvent {
+                    keystroke: Keystroke {
+                        modifiers: Modifiers {
+                            shift,
+                            ..Modifiers::default()
+                        },
+                        key: key.to_string(),
+                        key_char: None,
+                    },
+                    is_held: false,
+                    prefer_character_input: false,
+                }));
+            session.platform.run_until_parked();
+        };
+
+        let session = surface_ref_page(900, 620, FormFactor::Desktop);
+        let pre_long = "x".repeat(510);
+        session.view(|view, cx| {
+            view.edit_document(cx, |state| {
+                state
+                    .workspace
+                    .page_mut(HOME_PAGE_ID)
+                    .unwrap()
+                    .add_block(
+                        "bookmark",
+                        BlockSpec::Bookmark {
+                            url: "https://example.com".into(),
+                            title: Some("Original Title".into()),
+                            description: Some(pre_long.clone()),
+                        },
+                        Some("note"),
+                        Some(0),
+                        20,
+                    )
+                    .unwrap();
+            })
+        });
+        session.overlay(OverlayEvent::SelectBlock("bookmark".into()));
+        session.click(&session.settle(), "overlay.bookmark_toolbar.edit");
+        let snap = session.settle();
+        let audit = audit_frame_snapshot(&snap);
+        assert!(audit.is_empty(), "snapshot audit failed: {audit:?}");
+        let desc_bounds =
+            element(&snap, "overlay.embed_toolbar.card_edit_prompt.description").bounds;
+        assert!(
+            desc_bounds.height >= 80.0 && desc_bounds.height <= 160.0,
+            "expected description min/max height [80, 160], got {}",
+            desc_bounds.height
+        );
+
+        // Pre-existing description > 500 chars is preserved intact on open.
+        session.view(|v, _| {
+            let (_, edit) = v.overlays.card_alias_prompt().unwrap();
+            assert_eq!(edit.description.text().encode_utf16().count(), 510);
+            assert_eq!(edit.focus, CardAliasField::Title);
+        });
+
+        // Shift+Enter in Title does not save or close.
+        dispatch_key(&session, "enter", true);
+        session.view(|v, _| assert!(v.overlays.card_alias_prompt().is_some()));
+
+        // Tab focuses Description.
+        dispatch_key(&session, "tab", false);
+        session.view(|v, _| {
+            let (_, edit) = v.overlays.card_alias_prompt().unwrap();
+            assert_eq!(edit.focus, CardAliasField::Description);
+        });
+
+        // Clear description and verify Shift+Enter inserts newlines, plus Up/Down & mouse hit.
+        session.app.update(|cx| {
+            session
+                .window
+                .update(cx, |v, w, cx| {
+                    v.replace_text_in_range(Some(0..510), "Alpha line", w, cx);
+                })
+                .unwrap();
+        });
+        dispatch_key(&session, "enter", true);
+        session.app.update(|cx| {
+            session
+                .window
+                .update(cx, |v, w, cx| {
+                    v.replace_text_in_range(None, "Beta second line with enough words to wrap in the description field cleanly", w, cx);
+                })
+                .unwrap();
+        });
+        let snap = session.settle();
+        let (focus_before_up, line_ranges) = session.view(|v, _| {
+            let (_, edit) = v.overlays.card_alias_prompt().unwrap();
+            (
+                edit.description.input.focus(),
+                edit.description_visual_line_ranges(),
+            )
+        });
+        assert!(
+            line_ranges.len() >= 3,
+            "expected >= 3 visual lines, got {line_ranges:?}"
+        );
+        dispatch_key(&session, "up", false);
+        let focus_after_up = session.view(|v, _| {
+            v.overlays
+                .card_alias_prompt()
+                .unwrap()
+                .1
+                .description
+                .input
+                .focus()
+        });
+        assert!(
+            focus_after_up < focus_before_up,
+            "Up arrow should move caret to previous visual line ({focus_after_up} < {focus_before_up})"
+        );
+        dispatch_key(&session, "down", false);
+        let focus_after_down = session.view(|v, _| {
+            v.overlays
+                .card_alias_prompt()
+                .unwrap()
+                .1
+                .description
+                .input
+                .focus()
+        });
+        assert!(focus_after_down > focus_after_up);
+
+        // Mouse click on the first visual line moves caret into line 0 (`0..=line_ranges[0].1`).
+        let desc_bounds =
+            element(&snap, "overlay.embed_toolbar.card_edit_prompt.description").bounds;
+        session.press(desc_bounds.x + 20.0, desc_bounds.y + 10.0, 1);
+        session.release(desc_bounds.x + 20.0, desc_bounds.y + 10.0);
+        let hit_off = session.view(|v, _| {
+            v.overlays
+                .card_alias_prompt()
+                .unwrap()
+                .1
+                .description
+                .input
+                .focus()
+        });
+        assert!(
+            hit_off <= line_ranges[0].1,
+            "expected click on row 0 <= {}, got {hit_off}",
+            line_ranges[0].1
+        );
+
+        // Enforce 500 UTF-16 code-unit limit on edits without tearing surrogate pairs.
+        session.app.update(|cx| {
+            session
+                .window
+                .update(cx, |v, w, cx| {
+                    let prefix_498 = "a".repeat(498);
+                    let total = v
+                        .overlays
+                        .card_alias_prompt()
+                        .unwrap()
+                        .1
+                        .description
+                        .text()
+                        .encode_utf16()
+                        .count();
+                    v.replace_text_in_range(Some(0..total), &prefix_498, w, cx);
+                    v.replace_text_in_range(None, "🌲西", w, cx);
+                })
+                .unwrap();
+        });
+        session.view(|v, _| {
+            let desc = v.overlays.card_alias_prompt().unwrap().1.description.text();
+            assert_eq!(desc.encode_utf16().count(), 500);
+            assert!(desc.ends_with("🌲") && !desc.ends_with("西"));
+        });
+        session.app.update(|cx| {
+            session
+                .window
+                .update(cx, |v, w, cx| {
+                    let prefix_499 = "b".repeat(499);
+                    v.replace_text_in_range(Some(0..500), &prefix_499, w, cx);
+                    v.replace_text_in_range(None, "🌲", w, cx);
+                })
+                .unwrap();
+        });
+        session.view(|v, _| {
+            let desc = v.overlays.card_alias_prompt().unwrap().1.description.text();
+            assert_eq!(desc.encode_utf16().count(), 499);
+        });
+
+        // Escape cancels without saving.
+        dispatch_key(&session, "escape", false);
+        session.view(|v, _| {
+            assert!(v.overlays.card_alias_prompt().is_none());
+            let node = v.page_snapshot().unwrap().block("bookmark").unwrap();
+            assert_eq!(node.props["prop:description"], pre_long);
+        });
+
+        // Re-open, test IME composing Enter vs bare Enter save + single Undo.
+        session.click(&session.settle(), "overlay.bookmark_toolbar.edit");
+        session.settle();
+        dispatch_key(&session, "tab", false);
+        session.app.update(|cx| {
+            session
+                .window
+                .update(cx, |v, w, cx| {
+                    let total = v
+                        .overlays
+                        .card_alias_prompt()
+                        .unwrap()
+                        .1
+                        .description
+                        .text()
+                        .encode_utf16()
+                        .count();
+                    v.replace_text_in_range(Some(0..total), "  Line 1", w, cx);
+                })
+                .unwrap();
+        });
+        dispatch_key(&session, "enter", true);
+        session.app.update(|cx| {
+            session
+                .window
+                .update(cx, |v, w, cx| {
+                    v.replace_text_in_range(None, "Line 2", w, cx);
+                    v.replace_and_mark_text_in_range(None, "!", None, w, cx);
+                })
+                .unwrap();
+        });
+        // Enter while IME composition active commits preedit only and keeps modal open.
+        dispatch_key(&session, "enter", false);
+        session.view(|v, _| assert!(v.overlays.card_alias_prompt().is_some()));
+
+        session.app.update(|cx| {
+            session
+                .window
+                .update(cx, |v, w, cx| {
+                    v.replace_text_in_range(None, "!   ", w, cx);
+                })
+                .unwrap();
+        });
+        // Unmodified Enter saves trimmed multiline description and closes modal.
+        dispatch_key(&session, "enter", false);
+        session.view(|v, _| {
+            assert!(v.overlays.card_alias_prompt().is_none());
+            let node = v.page_snapshot().unwrap().block("bookmark").unwrap();
+            assert_eq!(node.props["prop:title"], "Original Title");
+            assert_eq!(node.props["prop:description"], "Line 1\nLine 2!");
+        });
+
+        session.undo();
+        session.view(|v, _| {
+            let node = v.page_snapshot().unwrap().block("bookmark").unwrap();
+            assert_eq!(node.props["prop:description"], pre_long);
+        });
+    }
+
+    #[test]
+    fn card_alias_description_wheel_scroll_keeps_caret_and_key_reveals_caret() {
+        use ui::{EntityInputHandler, KeyDownEvent, Keystroke, Modifiers};
+
+        let session = surface_ref_page(900, 620, FormFactor::Desktop);
+        let long_desc = (1..=20)
+            .map(|i| format!("row {i:02} sample"))
+            .collect::<Vec<_>>()
+            .join("\n");
+        let end_u16 = long_desc.encode_utf16().count();
+        assert_eq!(end_u16, 279);
+        session.view(|view, cx| {
+            view.edit_document(cx, |state| {
+                state
+                    .workspace
+                    .page_mut(HOME_PAGE_ID)
+                    .unwrap()
+                    .add_block(
+                        "bookmark",
+                        BlockSpec::Bookmark {
+                            url: "https://example.com".into(),
+                            title: Some("Scroll Card".into()),
+                            description: Some(long_desc.clone()),
+                        },
+                        Some("note"),
+                        Some(0),
+                        20,
+                    )
+                    .unwrap();
+            })
+        });
+        session.overlay(OverlayEvent::SelectBlock("bookmark".into()));
+        session.click(&session.settle(), "overlay.bookmark_toolbar.edit");
+
+        // On initial open (Title focused), Description stays scrolled to row 1 at the top.
+        let initial_snap = session.settle();
+        let initial_bounds = element(
+            &initial_snap,
+            "overlay.embed_toolbar.card_edit_prompt.description",
+        )
+        .bounds;
+        let initial_hit = session.view(|v, _| {
+            let (_, edit) = v.overlays.card_alias_prompt().unwrap();
+            assert_eq!(
+                edit.focus,
+                blocksuite_editor::overlays::CardAliasField::Title
+            );
+            assert!(!edit.reveal_caret);
+            edit.description.bounds().expect("description bounds")
+        });
+        assert!((initial_hit.x - initial_bounds.x).abs() < 1.0);
+        session.view(|v, _| {
+            let hit = v
+                .overlays
+                .card_alias_prompt()
+                .unwrap()
+                .1
+                .description
+                .input
+                .selection
+                .clone();
+            assert_eq!(hit, end_u16..end_u16);
+        });
+        session.key("tab");
+
+        let probe = || {
+            let snap = session.settle();
+            let bounds =
+                element(&snap, "overlay.embed_toolbar.card_edit_prompt.description").bounds;
+            session.app.update(|cx| {
+                session
+                    .window
+                    .update(cx, |v, w, cx| {
+                        let top_hit = v.character_index_for_point(
+                            point(px(bounds.x + 16.0), px(bounds.y + 12.0)),
+                            w,
+                            cx,
+                        );
+                        let focus = v
+                            .overlays
+                            .card_alias_prompt()
+                            .unwrap()
+                            .1
+                            .description
+                            .input
+                            .focus();
+                        (bounds, top_hit, focus)
+                    })
+                    .unwrap()
+            })
+        };
+
+        let (bounds_before, top_before, focus_before) = probe();
+        assert_eq!(focus_before, end_u16);
+        assert!(
+            top_before.is_some_and(|idx| idx > 100),
+            "expected description scrolled to reveal end caret, got top_hit={top_before:?}"
+        );
+
+        let wheel_pos = point(px(bounds_before.x + 30.0), px(bounds_before.y + 50.0));
+        for _ in 0..3 {
+            session
+                .headless
+                .dispatch_input(PlatformInput::Scroll(ui::ScrollEvent {
+                    position: wheel_pos,
+                    delta: ui::ScrollDelta::Pixels(point(px(0.0), px(108.0))),
+                    modifiers: Modifiers::default(),
+                    touch_phase: ui::TouchPhase::Moved,
+                    source: ui::ScrollSource::Pointer,
+                }));
+            session.frame();
+            session.platform.run_until_parked();
+        }
+
+        let (bounds_after, top_after, focus_after) = probe();
+        assert_eq!(focus_after, end_u16, "wheel scroll must not move the caret");
+        assert_eq!(
+            bounds_after.y, bounds_before.y,
+            "wheel over description must stop propagation so page stays still"
+        );
+        assert!(
+            top_after.is_some_and(|idx| idx <= 13),
+            "expected upward wheel to scroll description back to row 0, got top_hit={top_after:?}"
+        );
+
+        // Moving the caret via keyboard reveals the caret again.
+        session
+            .headless
+            .dispatch_input(PlatformInput::KeyDown(KeyDownEvent {
+                keystroke: Keystroke {
+                    modifiers: Modifiers::default(),
+                    key: "up".to_string(),
+                    key_char: None,
+                },
+                is_held: false,
+                prefer_character_input: false,
+            }));
+        session.platform.run_until_parked();
+        let (_, top_after_key, focus_after_key) = probe();
+        assert!(focus_after_key < end_u16);
+        assert!(
+            top_after_key.is_some_and(|idx| idx > 100),
+            "expected arrow key to reveal moved caret, got top_hit={top_after_key:?}"
+        );
+    }
+
+    #[test]
+    fn card_alias_initial_open_top_and_cross_line_drag_select_replace() {
+        use ui::{
+            EntityInputHandler, KeyDownEvent, Keystroke, Modifiers, MouseButton, MouseDownEvent,
+        };
+
+        let session = surface_ref_page(900, 620, FormFactor::Desktop);
+        let long_desc = (1..=20)
+            .map(|i| format!("row {i:02} sample"))
+            .collect::<Vec<_>>()
+            .join("\n");
+        session.view(|view, cx| {
+            view.edit_document(cx, |state| {
+                state
+                    .workspace
+                    .page_mut(HOME_PAGE_ID)
+                    .unwrap()
+                    .add_block(
+                        "bookmark",
+                        BlockSpec::Bookmark {
+                            url: "https://example.com".into(),
+                            title: Some("Drag Card".into()),
+                            description: Some(long_desc.clone()),
+                        },
+                        Some("note"),
+                        Some(0),
+                        20,
+                    )
+                    .unwrap();
+            })
+        });
+        session.overlay(OverlayEvent::SelectBlock("bookmark".into()));
+        session.click(&session.settle(), "overlay.bookmark_toolbar.edit");
+        let desc_bounds = element(
+            &session.settle(),
+            "overlay.embed_toolbar.card_edit_prompt.description",
+        )
+        .bounds;
+
+        // Clicking row 1 right after initial open (while Title had focus) hits row 0 (`<= 13`),
+        // confirming Description opened scrolled to the top rather than jumping to the bottom.
+        let (x0, y0) = (desc_bounds.x + 17.0, desc_bounds.y + 12.0);
+        session.press(x0, y0, 1);
+        session.release(x0, y0);
+        let click_offset = session.view(|v, _| {
+            v.overlays
+                .card_alias_prompt()
+                .unwrap()
+                .1
+                .description
+                .input
+                .focus()
+        });
+        assert!(
+            click_offset <= 13,
+            "initial open must show row 0 at top of description box, got offset {click_offset}"
+        );
+
+        // Shift+Click extends selection across lines.
+        let (x_shift, y_shift) = (desc_bounds.x + 56.0, desc_bounds.y + 34.0);
+        session
+            .headless
+            .dispatch_input(PlatformInput::MouseDown(MouseDownEvent {
+                button: MouseButton::Left,
+                position: point(px(x_shift), px(y_shift)),
+                modifiers: Modifiers {
+                    shift: true,
+                    ..Modifiers::default()
+                },
+                click_count: 1,
+                first_mouse: false,
+            }));
+        session.platform.run_until_parked();
+        session.release(x_shift, y_shift);
+        let shift_sel = session.view(|v, _| {
+            v.overlays
+                .card_alias_prompt()
+                .unwrap()
+                .1
+                .description
+                .input
+                .selection
+                .clone()
+        });
+        assert!(
+            shift_sel.start == click_offset && shift_sel.end > 14,
+            "Shift+Click should extend selection across rows, got {shift_sel:?}"
+        );
+
+        // Cross-line drag from row 1 to row 3 replaces the dragged span on input and Enter save.
+        let (x1, y1) = (desc_bounds.x + 72.0, desc_bounds.y + 56.0);
+        session.press(x0, y0, 1);
+        session.pointer(x0 + 12.0, y0 + 4.0, true);
+        session.pointer(x1, y1, true);
+        session.release(x1, y1);
+        let drag_sel = session.view(|v, _| {
+            v.overlays
+                .card_alias_prompt()
+                .unwrap()
+                .1
+                .description
+                .input
+                .selection
+                .clone()
+        });
+        assert!(
+            drag_sel.start <= 5 && drag_sel.end >= 32,
+            "expected cross-line drag selection from row 1 to row 3, got {drag_sel:?}"
+        );
+
+        session.app.update(|cx| {
+            session
+                .window
+                .update(cx, |v, w, cx| {
+                    v.replace_text_in_range(None, "X", w, cx);
+                })
+                .unwrap();
+        });
+        let replaced_body = session.view(|v, _| {
+            v.overlays
+                .card_alias_prompt()
+                .unwrap()
+                .1
+                .description
+                .text()
+                .to_owned()
+        });
+        assert!(
+            !replaced_body.contains("row 02 sample"),
+            "row 2 must be replaced: {replaced_body:?}"
+        );
+        assert!(
+            replaced_body.contains('X'),
+            "replacement X must be present: {replaced_body:?}"
+        );
+        assert!(replaced_body.len() < long_desc.len());
+
+        session
+            .headless
+            .dispatch_input(PlatformInput::KeyDown(KeyDownEvent {
+                keystroke: Keystroke {
+                    modifiers: Modifiers::default(),
+                    key: "enter".to_string(),
+                    key_char: None,
+                },
+                is_held: false,
+                prefer_character_input: false,
+            }));
+        session.platform.run_until_parked();
+        session.view(|v, _| {
+            assert!(v.overlays.card_alias_prompt().is_none());
+            let node = v.page_snapshot().unwrap().block("bookmark").unwrap();
+            assert_eq!(node.props["prop:description"], replaced_body);
+        });
+    }
 }

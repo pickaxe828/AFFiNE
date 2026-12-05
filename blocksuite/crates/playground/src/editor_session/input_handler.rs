@@ -647,8 +647,9 @@ impl EntityInputHandler for PlaygroundView {
         if self.has_edgeless_link_picker() {
             return self.edgeless_link_picker_index_for_point(p, w);
         }
-        if let Some(editor) = self.overlays.equation_editor()
-            && let Some(idx) = editor.hit_test_point(f32::from(p.x), f32::from(p.y))
+        if let Some(idx) = self
+            .overlays
+            .multiline_hit_test_point(f32::from(p.x), f32::from(p.y))
         {
             return Some(idx);
         }

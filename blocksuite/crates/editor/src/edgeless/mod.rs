@@ -70,7 +70,9 @@ pub use label_editor::{
     EdgelessInlineEdit, EdgelessLabelEditor, LabelSplice, LabelTarget, ShapeTextStyle,
     label_editor_screen_box, utf16_len, utf16_to_byte,
 };
-pub use link_picker::{EdgelessLinkPickerHost, LINK_PICKER_LIMIT, LinkPicker, build_link_picker};
+pub use link_picker::{
+    EdgelessLinkPickerHost, LINK_PICKER_LIMIT, LinkPicker, LinkPickerRow, build_link_picker,
+};
 pub use mindmap_nav::{ArrowKey, mindmap_arrow_target};
 pub use note_slicer::{
     NoteSliceBoundary, build_note_slicer_overlay, compute_note_slice_boundary,

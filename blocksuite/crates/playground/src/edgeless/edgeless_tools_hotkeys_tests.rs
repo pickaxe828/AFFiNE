@@ -597,10 +597,10 @@ fn link_picker_scrolls_in_a_short_view_and_inserts_its_last_row() {
         position: wheel_at,
         ..Default::default()
     }));
-    for _ in 0..4 {
+    for _ in 0..2 {
         hw.dispatch_input(ui::PlatformInput::Scroll(ui::ScrollEvent {
             position: wheel_at,
-            delta: ui::ScrollDelta::Pixels(ui::point(ui::px(0.0), ui::px(-200.0))),
+            delta: ui::ScrollDelta::Pixels(ui::point(ui::px(0.0), ui::px(-102.0))),
             ..Default::default()
         }));
         frame(app, *win, hw);

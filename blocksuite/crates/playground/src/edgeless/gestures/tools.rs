@@ -3,7 +3,7 @@
 
 use std::{collections::BTreeSet, ops::Range};
 
-use blocksuite_editor::inline_input::Utf16ImeBuffer;
+use blocksuite_editor::{edgeless::LinkPickerRow, inline_input::Utf16ImeBuffer};
 use blocksuite_playground_doc::{
     DocError, DocResult,
     fractional_index::generate_key_between,
@@ -260,7 +260,17 @@ impl PlaygroundView {
         ) {
             self.set_edgeless_authoring_tool(EdgelessTool::Select);
         }
-        self.edgeless.authoring.link_picker = Some(LinkPicker::default());
+        let intent_id = loop {
+            let candidate = format!("edgeless-at-{}", self.fresh_block_id());
+            if !self.doc_directory().has_create_intent(&candidate) {
+                break candidate;
+            }
+        };
+        self.edgeless.authoring.link_picker = Some(LinkPicker {
+            can_create: !self.is_edgeless_write_readonly(),
+            intent_id: Some(intent_id),
+            ..LinkPicker::default()
+        });
         self.edgeless_query_link_picker(cx);
     }
 
@@ -285,9 +295,12 @@ impl PlaygroundView {
             .take(LINK_PICKER_LIMIT)
             .map(|m| (m.doc.id.as_str().to_owned(), m.doc.title))
             .collect();
+        let can_create = !self.is_edgeless_write_readonly();
         if let Some(picker) = self.edgeless.authoring.link_picker.as_mut() {
             picker.docs = docs;
+            picker.can_create = can_create;
             picker.selected = 0;
+            picker.clamp_selection();
             picker.scroll_y = 0.0;
         }
         cx.notify();
@@ -408,23 +421,68 @@ impl EdgelessLinkPickerHost for PlaygroundView {
         }
     }
 
-    /// Insert a `vertical` `affine:embed-linked-doc` card for the row at the viewport center
-    /// (`insertEmbedCard`) in one undo step, select it, and close the picker.
+    /// Insert a `vertical` `affine:embed-linked-doc` card for the chosen row at the viewport
+    /// center (`insertEmbedCard`) in one undo step, creating a new Page or Edgeless document first
+    /// when a creation row is picked, select it, and close the picker.
     fn edgeless_link_picker_choose(
         &mut self,
         row: usize,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let Some(picker) = self.edgeless.authoring.link_picker.take() else {
+        if self.is_edgeless_write_readonly() {
+            self.edgeless_close_link_picker(window, cx);
+            return;
+        }
+        let Some((picked_row, can_create, query, intent_id)) =
+            self.edgeless.authoring.link_picker.as_ref().map(|picker| {
+                (
+                    picker.rows().get(row).cloned(),
+                    picker.can_create,
+                    picker.query(),
+                    picker.intent_id.clone(),
+                )
+            })
+        else {
             return;
         };
-        self.editor_focus.focus(window, cx);
-        window.notify_text_input_changed(&self.editor_focus);
-        window.notify_text_selection_changed(&self.editor_focus);
-        let Some((doc_id, _)) = picker.docs.get(row).cloned() else {
-            cx.notify();
-            return;
+        let (doc_id, created_intent) = match picked_row {
+            Some(LinkPickerRow::Doc { id, .. }) => (id, None),
+            Some(ref mode_row @ (LinkPickerRow::CreatePage | LinkPickerRow::CreateEdgeless)) => {
+                if !can_create {
+                    self.edgeless_close_link_picker(window, cx);
+                    return;
+                }
+                let (mode, intent) = if *mode_row == LinkPickerRow::CreateEdgeless {
+                    (
+                        crate::directory::EditorDocMode::Edgeless,
+                        intent_id.map(|id| format!("{id}-edgeless")),
+                    )
+                } else {
+                    (crate::directory::EditorDocMode::Page, intent_id)
+                };
+                let trimmed = query.trim();
+                let title = if trimmed.is_empty() {
+                    "Untitled"
+                } else {
+                    trimmed
+                };
+                if intent
+                    .as_deref()
+                    .is_some_and(|id| self.doc_directory().is_create_intent_linked(id))
+                {
+                    self.edgeless_close_link_picker(window, cx);
+                    return;
+                }
+                let Ok(summary) = self.create_linked_doc(title, mode, intent.as_deref()) else {
+                    return;
+                };
+                (summary.id.as_str().to_owned(), intent)
+            }
+            None => {
+                self.edgeless_close_link_picker(window, cx);
+                return;
+            }
         };
         let (vp_w, vp_h) = self.edgeless_viewport_size();
         let visible = self
@@ -463,10 +521,13 @@ impl EdgelessLinkPickerHost for PlaygroundView {
             page.set_block_index(&card, &index, now).map(drop)
         };
         if let Ok(Some(commit)) = page.structural_edit(now, edit) {
+            if let Some(id) = created_intent.as_deref() {
+                self.doc_directory_mut().mark_create_intent_linked(id);
+            }
             self.did_edgeless_doc_commit(commit, cx);
             self.edgeless.authoring.selection = BTreeSet::from([card]);
+            self.edgeless_close_link_picker(window, cx);
         }
-        cx.notify();
     }
 }
 

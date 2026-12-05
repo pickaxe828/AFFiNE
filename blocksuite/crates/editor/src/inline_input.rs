@@ -69,6 +69,23 @@ pub struct Utf16Preedit {
     pub selected: Range<usize>,
 }
 
+/// Truncate `insert` to at most `max_utf16.saturating_sub(kept_utf16)` UTF-16 code units
+/// without splitting surrogate pairs or UTF-8 scalar boundaries.
+fn clamp_utf16_insert(insert: &str, kept_utf16: usize, max_utf16: usize) -> String {
+    let budget = max_utf16.saturating_sub(kept_utf16);
+    let mut used = 0usize;
+    let mut out = String::with_capacity(insert.len().min(budget * 3));
+    for ch in insert.chars() {
+        let units = ch.len_utf16();
+        if used + units > budget {
+            break;
+        }
+        used += units;
+        out.push(ch);
+    }
+    out
+}
+
 /// Pure UTF-16 text buffer with directional selection and IME preedit state.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Utf16ImeBuffer {
@@ -80,6 +97,8 @@ pub struct Utf16ImeBuffer {
     pub preedit: Option<Utf16Preedit>,
     /// Whether `\n` is preserved on insert and `up`/`down` do not jump to line ends.
     pub multiline: bool,
+    /// Optional HTML `maxlength`-style UTF-16 code-unit limit applied on edits (`replace` / `unmark`).
+    pub max_utf16_len: Option<usize>,
 }
 
 impl Utf16ImeBuffer {
@@ -91,7 +110,13 @@ impl Utf16ImeBuffer {
             reversed: false,
             preedit: None,
             multiline,
+            max_utf16_len: None,
         }
+    }
+
+    pub fn with_max_utf16_len(mut self, max_utf16_len: usize) -> Self {
+        self.max_utf16_len = Some(max_utf16_len);
+        self
     }
 
     /// Committed text without any active composition.
@@ -170,9 +195,13 @@ impl Utf16ImeBuffer {
             Some(pre) => pre.replacement,
             None => range.map_or(self.selection.clone(), |r| self.clamped(r)),
         };
-        let cleaned = sanitize_input(text, self.multiline);
+        let mut cleaned = sanitize_input(text, self.multiline);
         let start = utf16_to_byte(&self.text, target.start);
         let end = utf16_to_byte(&self.text, target.end);
+        if let Some(max_utf16) = self.max_utf16_len {
+            let kept_utf16 = utf16_len(&self.text[..start]) + utf16_len(&self.text[end..]);
+            cleaned = clamp_utf16_insert(&cleaned, kept_utf16, max_utf16);
+        }
         self.text.replace_range(start..end, &cleaned);
         let caret = target.start + utf16_len(&cleaned);
         self.selection = caret..caret;
@@ -518,5 +547,37 @@ mod tests {
             Some(Some((0, 4, String::new())))
         );
         assert_eq!(buf.text(), "");
+    }
+
+    #[test]
+    fn utf16_max_length_enforces_surrogate_pair_boundaries_and_preserves_existing_overflow() {
+        let mut buf = Utf16ImeBuffer::new("a".repeat(498), true).with_max_utf16_len(500);
+        // "🌲" is 2 UTF-16 units and "西" is 1 -> accepts "🌲" and stops at 500.
+        buf.replace(None, "🌲西");
+        assert_eq!(utf16_len(buf.text()), 500);
+        assert!(buf.text().ends_with("🌲"));
+
+        // Replacing at 499 leaves 1 UTF-16 unit budget -> "🌲" (2 units) is not split.
+        let mut odd = Utf16ImeBuffer::new("a".repeat(499), true).with_max_utf16_len(500);
+        odd.replace(None, "🌲");
+        assert_eq!(utf16_len(odd.text()), 499);
+        odd.replace(None, "b");
+        assert_eq!(utf16_len(odd.text()), 500);
+
+        // Pre-existing overflow (> 500) is kept intact on load and supports range edits.
+        let mut legacy = Utf16ImeBuffer::new("x".repeat(505), true).with_max_utf16_len(500);
+        assert_eq!(utf16_len(legacy.text()), 505);
+        legacy.replace(None, "y");
+        assert_eq!(utf16_len(legacy.text()), 505);
+        legacy.replace(Some(496..505), "a\nbc");
+        assert_eq!(utf16_len(legacy.text()), 500);
+        assert!(legacy.text().ends_with("a\nbc"));
+
+        // IME preedit commit (`unmark`) clamps cleanly at 500.
+        let mut ime = Utf16ImeBuffer::new("z".repeat(499), true).with_max_utf16_len(500);
+        ime.mark(None, "日本語", None);
+        ime.unmark();
+        assert_eq!(utf16_len(ime.text()), 500);
+        assert!(ime.text().ends_with("日"));
     }
 }

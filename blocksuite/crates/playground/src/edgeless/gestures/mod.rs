@@ -1,6 +1,8 @@
 //! Pointer down/move gesture state machine for Edgeless selection, drag, resize, rotate, and tool creation.
 
 mod keys;
+#[cfg(test)]
+mod link_picker_tests;
 mod note_header;
 mod pointer_move;
 #[cfg(test)]

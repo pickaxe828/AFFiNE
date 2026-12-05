@@ -447,8 +447,21 @@ impl Overlays {
                 }
             }
             OverlayEvent::BookmarkApply => self.apply_bookmark(now_ms, &mut effects),
-            OverlayEvent::CardAliasClick { field, offset } => {
-                effects.redraw = self.click_card_alias_field(field, offset);
+            OverlayEvent::CardAliasClick {
+                field,
+                offset,
+                shift,
+            } => {
+                effects.redraw = self.click_card_alias_field(field, offset, shift);
+            }
+            OverlayEvent::CardAliasDragMove { x, y } => {
+                effects.redraw = self.drag_card_alias_description(x, y);
+            }
+            OverlayEvent::CardAliasDragEnd => {
+                self.end_card_alias_drag();
+            }
+            OverlayEvent::CardAliasScroll(delta_y) => {
+                effects.redraw = self.scroll_card_alias_description(delta_y);
             }
             OverlayEvent::CardAliasReset => self.reset_card_alias(now_ms, &mut effects),
             OverlayEvent::CloseBookmarkPrompt => {
@@ -633,7 +646,7 @@ impl Overlays {
             effects.handled = true;
             effects.redraw = true;
             match key {
-                "tab" if self.toggle_card_alias_field() => {}
+                "tab" if !secondary && self.toggle_card_alias_field() => {}
                 "enter" => match field_kind {
                     ActiveFieldKind::Equation => {
                         if shift {
@@ -644,7 +657,22 @@ impl Overlays {
                             self.apply_equation(now_ms, &mut effects);
                         }
                     }
-                    ActiveFieldKind::Bookmark => self.apply_bookmark(now_ms, &mut effects),
+                    ActiveFieldKind::Bookmark => {
+                        if self.card_alias_prompt().is_some() {
+                            if shift {
+                                if self.card_alias_prompt().is_some_and(|(_, edit)| {
+                                    edit.focus == super::CardAliasField::Description
+                                }) && let Some(field) = self.active_text_field_mut()
+                                {
+                                    field.replace(None, "\n");
+                                }
+                            } else {
+                                self.apply_bookmark(now_ms, &mut effects);
+                            }
+                        } else {
+                            self.apply_bookmark(now_ms, &mut effects);
+                        }
+                    }
                     ActiveFieldKind::CodeLang => {}
                     ActiveFieldKind::Link => self.apply_link(false, &mut effects),
                 },
@@ -659,11 +687,8 @@ impl Overlays {
                     };
                     self.focus_link_field(next);
                 }
-                "up" | "down" if field_kind == ActiveFieldKind::Equation && !secondary => {
-                    if let Some(editor) = self.equation_editor_mut() {
-                        editor.move_vertical_line(key == "down", shift);
-                    }
-                }
+                "up" | "down"
+                    if !secondary && self.move_active_multiline_vertical(key == "down", shift) => {}
                 "escape" => match field_kind {
                     ActiveFieldKind::Equation => {
                         let _ = self.close_equation_editor_at(now_ms);
@@ -677,23 +702,33 @@ impl Overlays {
                     ActiveFieldKind::Link => self.close_link_field(),
                 },
                 "v" if secondary => effects.paste = true,
-                "c" | "x" if secondary => {
+                "c" if secondary => {
+                    if let Some(field) = self.active_text_field()
+                        && !field.input.selection.is_empty()
+                    {
+                        effects.clipboard = Some(field.selected_text().to_string());
+                    }
+                }
+                "x" if secondary => {
                     if let Some(field) = self.active_text_field_mut()
                         && !field.input.selection.is_empty()
                     {
                         effects.clipboard = Some(field.selected_text().to_string());
-                        if key == "x" {
-                            field.replace(None, "");
-                        }
+                        field.replace(None, "");
                     }
                 }
                 _ => {
+                    let was_reveal = self
+                        .card_alias_prompt()
+                        .is_some_and(|(_, e)| e.reveal_caret);
                     if let Some(field) = self.active_text_field_mut()
                         && !field.key(key, shift, secondary)
-                        && typed_text(keystroke, secondary).is_some()
                     {
-                        effects.handled = false;
-                        effects.redraw = false;
+                        self.set_card_alias_reveal_caret(was_reveal);
+                        if typed_text(keystroke, secondary).is_some() {
+                            effects.handled = false;
+                            effects.redraw = false;
+                        }
                     }
                 }
             }
