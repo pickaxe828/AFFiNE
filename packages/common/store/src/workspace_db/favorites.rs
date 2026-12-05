@@ -137,51 +137,38 @@ impl WorkspaceDb {
         records
     }
 
-    /// The index for a new or moved favorite at `position`. Equal neighbour indices get new
-    /// indices first, so the returned `Vec` holds the reindexed favorites to write before it.
+    /// Check a live favorite by its primary key, with the same legacy fallback as `favorites`.
+    pub fn has_favorite(&self, target: &FavoriteRef) -> StoreResult<bool> {
+        if let Some(table) = self.userdata_table(TABLE) {
+            let key = target.key();
+            return Ok(!target.id.is_empty()
+                && table
+                    .get_row::<FavoriteRow>(&key)?
+                    .is_some_and(|row| row.key == key));
+        }
+        if target.kind != FavoriteKind::Doc {
+            return Ok(false);
+        }
+        let Some(table) = self.db_table(WorkspaceDbTableName::DocProperties) else {
+            return Ok(false);
+        };
+        Ok(table
+            .get_row::<DocPropertiesRow>(&target.id)?
+            .is_some_and(|row| {
+                row.id == target.id
+                    && row.custom_fields.get("favorite") == Some(&JsonValue::Bool(true))
+            }))
+    }
+
+    /// The index for a new favorite at `position`. Equal neighbour indices get new indices
+    /// first, so the returned `Vec` holds the reindexed favorites to write before it.
     pub fn favorite_index_at(
         &self,
         position: FavoritePosition<'_>,
     ) -> StoreResult<(String, Vec<FavoriteRecord>)> {
-        let mut list = self.favorites();
-        let target = match position {
-            FavoritePosition::First => None,
-            FavoritePosition::Last => Some(list.len()),
-            FavoritePosition::Before(target) | FavoritePosition::After(target) => {
-                let Some(at) = list.iter().position(|record| &record.target == target) else {
-                    return Err(StoreError::InvalidProtocol(format!(
-                        "favorite `{}` not found",
-                        target.key()
-                    )));
-                };
-                Some(if matches!(position, FavoritePosition::After(_)) {
-                    at + 1
-                } else {
-                    at
-                })
-            }
-        };
-        let gap = target.unwrap_or(0);
-        let lower = gap.checked_sub(1).and_then(|i| list.get(i));
-        let upper = list.get(gap);
-        let mut reindexed = Vec::new();
-        if let (Some(lower), Some(upper)) = (lower, upper)
-            && lower.index >= upper.index
-        {
-            let keys = generate_n_keys_between(None, None, list.len()).map_err(key_error)?;
-            for (record, key) in list.iter_mut().zip(keys) {
-                record.index = key;
-            }
-            reindexed = list.clone();
-        }
-        let lower = gap.checked_sub(1).and_then(|i| list.get(i));
-        let upper = list.get(gap);
-        let index = generate_key_between(
-            lower.map(|r| r.index.as_str()),
-            upper.map(|r| r.index.as_str()),
-        )
-        .map_err(key_error)?;
-        Ok((index, reindexed))
+        let list = self.favorites();
+        let gap = favorite_gap(&list, position)?;
+        index_in_gap(list, gap)
     }
 
     /// Add `target` at `position`, or move it there when it is a favorite already. Returns the
@@ -195,59 +182,84 @@ impl WorkspaceDb {
         {
             return Ok(None);
         }
-        let (index, reindexed) = self.favorite_index_at(position)?;
-        let exists = self.favorites().iter().any(|r| &r.target == target);
-        self.write_favorites(|table| {
-            for record in &reindexed {
-                if &record.target != target {
-                    table.patch_row_fields(
-                        &record.target.key(),
-                        &[("index", Some(record.index.clone().into()))],
-                    )?;
-                }
+        let mut list = self.favorites();
+        let mut gap = favorite_gap(&list, position)?;
+        let source = list.iter().position(|record| &record.target == target);
+        if source.is_some_and(|at| gap == at || gap == at + 1) {
+            return Ok(None);
+        }
+        let legacy = (!self.has_favorite_table()).then(|| list.clone());
+        if let Some(at) = source {
+            list.remove(at);
+            if at < gap {
+                gap -= 1;
             }
-            if exists {
-                table.patch_row_fields(&target.key(), &[("index", Some(index.into()))])?;
-            } else {
-                table.upsert_row(&FavoriteRow {
-                    key: target.key(),
-                    index,
-                })?;
+        }
+        let (index, reindexed) = index_in_gap(list, gap)?;
+        self.write_favorites(legacy, |table| {
+            let key = target.key();
+            if reindexed.is_empty() {
+                return if source.is_some() {
+                    table.patch_row_fields(&key, &[("index", Some(index.into()))])
+                } else {
+                    table.upsert_row(&FavoriteRow { key, index }).map(Some)
+                };
             }
-            Ok(())
+            let mut patches: Vec<_> = reindexed
+                .into_iter()
+                .map(|record| (record.target.key(), [("index", Some(record.index.into()))]))
+                .collect();
+            if source.is_some() {
+                patches.push((key, [("index", Some(index.into()))]));
+                return table.patch_rows_fields(
+                    patches
+                        .iter()
+                        .map(|(key, fields)| (key.as_str(), fields.as_slice())),
+                );
+            }
+            let reindex = table.patch_rows_fields(
+                patches
+                    .iter()
+                    .map(|(key, fields)| (key.as_str(), fields.as_slice())),
+            )?;
+            let added = table.upsert_row(&FavoriteRow { key, index })?;
+            match reindex {
+                None => Ok(Some(added)),
+                Some(reindex) => y_octo::merge_updates_v1([reindex.as_slice(), added.as_slice()])
+                    .and_then(|update| update.encode_v1())
+                    .map(Some)
+                    .map_err(|err| StoreError::YOcto(err.to_string())),
+            }
         })
     }
 
     /// Soft-delete the favorite row of `target`. Returns `None` when it is no favorite.
     pub fn remove_favorite(&mut self, target: &FavoriteRef) -> StoreResult<Option<Vec<u8>>> {
-        if !self.favorites().iter().any(|r| &r.target == target) {
+        if !self.has_favorite(target).unwrap_or(false) {
             return Ok(None);
         }
-        self.write_favorites(|table| table.soft_delete(&target.key()).map(drop))
+        let legacy = (!self.has_favorite_table()).then(|| self.legacy_favorites());
+        self.write_favorites(legacy, |table| table.soft_delete(&target.key()))
     }
 
-    /// Run `edit` on the favorite table and record one update for all its writes. A workspace
-    /// without a favorite table first gets the favorites of `db$docProperties`.
+    /// Record one update for the edit. The first write from a fallback publishes a snapshot.
     fn write_favorites(
         &mut self,
-        edit: impl FnOnce(&mut YjsTableDoc) -> StoreResult<()>,
+        legacy: Option<Vec<FavoriteRecord>>,
+        edit: impl FnOnce(&mut YjsTableDoc) -> StoreResult<Option<Vec<u8>>>,
     ) -> StoreResult<Option<Vec<u8>>> {
-        let legacy = (!self.has_favorite_table()).then(|| self.legacy_favorites());
         self.favorite_needs_snapshot |= legacy.is_some();
         let doc_id = TABLE.local_doc_id(self.user_id());
         let table = self.userdata_table_mut(TABLE);
-        let before = table.encode_state_vector_v1()?;
         for record in legacy.into_iter().flatten() {
             table.upsert_row(&FavoriteRow {
                 key: record.target.key(),
                 index: record.index,
             })?;
         }
-        edit(table)?;
-        let diff = table.encode_diff_v1(&before)?;
-        if diff.is_empty() || diff == [0, 0] {
+        let Some(diff) = edit(table)? else {
             return Ok(None);
-        }
+        };
         let update = self.take_favorite_snapshot()?.unwrap_or(diff);
         self.enqueue_pending_update(super::PendingDocUpdate {
             doc_id,
@@ -276,6 +288,45 @@ impl WorkspaceDb {
             })
             .collect()
     }
+}
+
+fn favorite_gap(list: &[FavoriteRecord], position: FavoritePosition<'_>) -> StoreResult<usize> {
+    let target = match position {
+        FavoritePosition::First => return Ok(0),
+        FavoritePosition::Last => return Ok(list.len()),
+        FavoritePosition::Before(target) | FavoritePosition::After(target) => target,
+    };
+    let Some(at) = list.iter().position(|record| &record.target == target) else {
+        return Err(StoreError::InvalidProtocol(format!(
+            "favorite `{}` not found",
+            target.key()
+        )));
+    };
+    Ok(at + usize::from(matches!(position, FavoritePosition::After(_))))
+}
+
+fn index_in_gap(
+    mut list: Vec<FavoriteRecord>,
+    gap: usize,
+) -> StoreResult<(String, Vec<FavoriteRecord>)> {
+    let lower_at = gap.checked_sub(1);
+    let lower = lower_at.and_then(|i| list.get(i));
+    let upper = list.get(gap);
+    let tied = matches!((lower, upper), (Some(lower), Some(upper)) if lower.index >= upper.index);
+    if tied {
+        let keys = generate_n_keys_between(None, None, list.len()).map_err(key_error)?;
+        for (record, key) in list.iter_mut().zip(keys) {
+            record.index = key;
+        }
+    }
+    let lower = lower_at.and_then(|i| list.get(i));
+    let upper = list.get(gap);
+    let index = generate_key_between(
+        lower.map(|record| record.index.as_str()),
+        upper.map(|record| record.index.as_str()),
+    )
+    .map_err(key_error)?;
+    Ok((index, if tied { list } else { Vec::new() }))
 }
 
 fn table_records(table: &YjsTableDoc) -> Vec<FavoriteRecord> {
@@ -326,6 +377,87 @@ mod tests {
             if let Some(target) = expected {
                 assert_eq!(target.key(), key);
             }
+        }
+    }
+
+    #[test]
+    fn has_favorite_reads_live_typed_rows_and_legacy_flags() {
+        let mut db = WorkspaceDb::new("ws", "u", 7);
+        let doc = r(FavoriteKind::Doc, "doc:home");
+        let tag = r(FavoriteKind::Tag, "real");
+        let absent = r(FavoriteKind::Tag, "missing");
+        db.upsert_db_row(
+            WorkspaceDbTableName::DocProperties,
+            &json!({"id": &doc.id, "favorite": true}),
+        )
+        .unwrap();
+        assert!(db.has_favorite(&doc).unwrap());
+        assert!(!db.has_favorite(&tag).unwrap());
+        db.place_favorite(&tag, FavoritePosition::Last).unwrap();
+        for (target, expected) in [(&doc, true), (&tag, true), (&absent, false)] {
+            assert_eq!(db.has_favorite(target).unwrap(), expected);
+        }
+        db.remove_favorite(&doc).unwrap();
+        assert!(!db.has_favorite(&doc).unwrap());
+        assert_eq!(order(&db), ["tag:real"]);
+
+        db.upsert_userdata_row(TABLE, &json!({"key": "tag:malformed", "index": 100}))
+            .unwrap();
+        assert!(db.has_favorite(&r(FavoriteKind::Tag, "malformed")).is_err());
+    }
+
+    #[test]
+    fn same_position_preserves_vector_update_and_pending_writes() {
+        use FavoritePosition::{After, Before, First, Last};
+
+        let mut db = WorkspaceDb::new("ws", "u", 7);
+        let (a, b, c) = (
+            r(FavoriteKind::Doc, "a"),
+            r(FavoriteKind::Doc, "b"),
+            r(FavoriteKind::Doc, "c"),
+        );
+        db.place_favorite(&a, First).unwrap();
+        db.drain_pending_updates();
+        assert_no_writes(&mut db, &[(&a, First), (&a, Last)]);
+        for target in [&b, &c] {
+            db.place_favorite(target, Last).unwrap();
+        }
+        db.drain_pending_updates();
+        assert_no_writes(
+            &mut db,
+            &[
+                (&a, First),
+                (&c, Last),
+                (&b, Before(&c)),
+                (&b, After(&a)),
+                (&b, Before(&b)),
+                (&b, After(&b)),
+            ],
+        );
+
+        // Concurrent equal indices can still describe an unchanged display order.
+        db.userdata_table_mut(TABLE)
+            .patch_row_fields(&b.key(), &[("index", Some("a0".into()))])
+            .unwrap();
+        assert_no_writes(&mut db, &[(&b, After(&a)), (&a, Before(&b))]);
+    }
+
+    fn assert_no_writes(db: &mut WorkspaceDb, cases: &[(&FavoriteRef, FavoritePosition<'_>)]) {
+        let table = db.userdata_table(TABLE).unwrap();
+        let vector = table.encode_state_vector_v1().unwrap();
+        let update = table.encode_update_v1().unwrap();
+        let revision = table.revision();
+        for &(source, position) in cases {
+            assert_eq!(
+                db.place_favorite(source, position).unwrap(),
+                None,
+                "{position:?}"
+            );
+            let table = db.userdata_table(TABLE).unwrap();
+            assert_eq!(table.encode_state_vector_v1().unwrap(), vector);
+            assert_eq!(table.encode_update_v1().unwrap(), update);
+            assert_eq!(table.revision(), revision);
+            assert!(db.drain_pending_updates().is_empty());
         }
     }
 
@@ -432,6 +564,40 @@ mod tests {
     }
 
     #[test]
+    fn inserting_into_equal_indices_replays_one_update_with_the_new_order() {
+        let mut db = WorkspaceDb::new("ws", "u", 7);
+        let [a, b, c] = ["a", "b", "c"].map(|id| r(FavoriteKind::Doc, id));
+        for target in [&a, &b] {
+            db.upsert_userdata_row(
+                TABLE,
+                &FavoriteRow {
+                    key: target.key(),
+                    index: "a0".into(),
+                },
+            )
+            .unwrap();
+        }
+        let base = db
+            .userdata_table(TABLE)
+            .unwrap()
+            .encode_update_v1()
+            .unwrap();
+        db.drain_pending_updates();
+        let delta = db
+            .place_favorite(&c, FavoritePosition::Before(&b))
+            .unwrap()
+            .unwrap();
+        let updates = db.drain_pending_updates();
+        assert_eq!(updates.len(), 1);
+        assert_eq!(updates[0].update, delta);
+        let mut peer = WorkspaceDb::new("ws", "u", 8);
+        peer.load_userdata_table(TABLE, &base).unwrap();
+        peer.load_userdata_table(TABLE, &delta).unwrap();
+        assert_eq!(order(&peer), ["doc:a", "doc:c", "doc:b"]);
+        assert_eq!(peer.favorites(), db.favorites());
+    }
+
+    #[test]
     fn legacy_doc_property_flags_show_until_the_first_write_copies_them() {
         let mut db = WorkspaceDb::new("ws", "u", 7);
         for (id, favorite) in [("a", true), ("b", false), ("c", true)] {
@@ -443,6 +609,14 @@ mod tests {
         }
         assert!(!db.has_favorite_table());
         assert_eq!(order(&db), ["doc:a", "doc:c"]);
+        db.drain_pending_updates();
+        assert_eq!(
+            db.place_favorite(&r(FavoriteKind::Doc, "a"), FavoritePosition::First)
+                .unwrap(),
+            None
+        );
+        assert!(!db.has_favorite_table());
+        assert!(db.drain_pending_updates().is_empty());
 
         let tag = r(FavoriteKind::Tag, "t");
         assert!(

@@ -7,6 +7,7 @@
 use std::{
     cell::{Cell, RefCell, RefMut},
     collections::{BTreeMap, BTreeSet, HashMap},
+    ops::Deref,
     sync::{Arc, Mutex, OnceLock, TryLockError, Weak},
 };
 
@@ -142,9 +143,22 @@ impl SidebarFolderTree {
 /// Ordered document lists and sidebar counts of one metadata revision.
 #[derive(Debug, Default)]
 pub(crate) struct DocViews {
-    pub(crate) visible: Arc<[String]>,
     /// Favorites that the sidebar shows, in favorite order.
     pub(crate) favorites: Vec<FavoriteRef>,
+    data: Arc<DocViewData>,
+}
+
+impl Deref for DocViews {
+    type Target = DocViewData;
+
+    fn deref(&self) -> &Self::Target {
+        &self.data
+    }
+}
+
+#[derive(Debug, Default)]
+pub(crate) struct DocViewData {
+    pub(crate) visible: Arc<[String]>,
     pub(crate) trashed: Arc<[String]>,
     pub(crate) journals: Arc<[String]>,
     pub(crate) tags: Vec<VisibleTag>,
@@ -284,17 +298,19 @@ impl DocViews {
             })
             .collect();
         Self {
-            folders,
-            visible: ids(visible),
             favorites,
-            trashed: ids(trashed),
-            journals: ids(journals),
-            tags,
-            collection_counts,
-            collection_ids: store.collections.iter().map(|_| OnceLock::new()).collect(),
-            uses_property_filters: store.saved_property_filters(),
-            filter_scope: OnceLock::new(),
-            dated_filter_scope: Mutex::new(None),
+            data: Arc::new(DocViewData {
+                folders,
+                visible: ids(visible),
+                trashed: ids(trashed),
+                journals: ids(journals),
+                tags,
+                collection_counts,
+                collection_ids: store.collections.iter().map(|_| OnceLock::new()).collect(),
+                uses_property_filters: store.saved_property_filters(),
+                filter_scope: OnceLock::new(),
+                dated_filter_scope: Mutex::new(None),
+            }),
         }
     }
 
@@ -373,6 +389,7 @@ pub(crate) struct DerivedCache {
     pub(crate) meta_rev: u64,
     /// Advances on every change to folder rows; keys the sanitized folder forest.
     folder_rev: u64,
+    pub(super) favorite_session_revision: Option<u64>,
     views: RefCell<Option<(ViewsKey, Arc<DocViews>)>>,
     search: RefCell<SearchCache>,
     work: Cell<DerivedWork>,
@@ -399,6 +416,30 @@ impl DesktopDocStore {
     /// Record a change to document metadata, membership, or ordering.
     pub(crate) fn touch_meta(&mut self) {
         self.derived.meta_rev += 1;
+    }
+
+    /// Publish the new favorite order through the sidebar revision and keep the other views.
+    pub(super) fn favorites_changed(&mut self, membership_changed: bool) {
+        let previous = self.derived.meta_rev;
+        self.touch_meta();
+        if membership_changed {
+            return;
+        }
+        let cached = self.derived.views.get_mut().take();
+        if let Some(((revision, properties), views)) = cached
+            && revision == previous
+        {
+            let favorites = DocViews::visible_favorites(self, &views.folders, &views.tags);
+            let views = Arc::new(DocViews {
+                favorites,
+                data: Arc::clone(&views.data),
+            });
+            *self.derived.views.get_mut() = Some(((self.derived.meta_rev, properties), views));
+        }
+        let search = self.derived.search.get_mut();
+        if search.key == Some((self.active_workspace_idx, previous)) {
+            search.key = Some((self.active_workspace_idx, self.derived.meta_rev));
+        }
     }
 
     /// Record a change to folder rows. The folder forest is resolved again on next read.
