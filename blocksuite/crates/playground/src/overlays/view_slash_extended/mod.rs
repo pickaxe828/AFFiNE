@@ -21,6 +21,8 @@ use crate::{
 use super::*;
 
 mod surface_ref;
+#[cfg(test)]
+mod tests;
 
 use surface_ref::SurfaceRefSlash;
 

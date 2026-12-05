@@ -685,11 +685,13 @@ mod tests {
         let detached = vec![make_node("d1", vec![make_node("d2", vec![])])];
         let full_snap = PageSnapshot {
             doc_id: "test-doc".into(),
+            surface_ref_registration: Default::default(),
             root: Some(tree.clone()),
             detached: detached.clone(),
         };
         let no_root_snap = PageSnapshot {
             doc_id: "test-doc".into(),
+            surface_ref_registration: Default::default(),
             root: None,
             detached,
         };
@@ -781,6 +783,7 @@ mod tests {
             let root = nodes.pop().unwrap();
             let snap = PageSnapshot {
                 doc_id: "trial".into(),
+                surface_ref_registration: Default::default(),
                 root: Some(root),
                 detached: vec![make_node("n24", vec![make_node("n25", vec![])])],
             };

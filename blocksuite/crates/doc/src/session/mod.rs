@@ -1,6 +1,7 @@
 mod clone;
 mod database;
 mod export;
+mod order;
 mod structure;
 mod surface;
 mod surface_frame;
@@ -9,6 +10,7 @@ mod table_append;
 mod table_axes;
 mod table_cell;
 mod table_cell_ops;
+mod v1_order;
 mod workspace;
 
 pub use surface::PastedBlockNode;
@@ -27,8 +29,8 @@ use std::{
 use serde::{Deserialize, Serialize};
 use y_octo::{
     Any, DocOptions, DocSession, RelativePosition, SessionCommit, SessionConfig, SessionOriginKind,
-    SessionReadValue, SessionTxOrigin, SessionUndoConfig, SessionValue, TextAttributes,
-    TextDeltaOp, TextInsert, TypeIdentity, TypePath, TypeTarget, UndoStackId, YTypeKind,
+    SessionReadValue, SessionTxOrigin, SessionUndoConfig, SessionValue, StateVector,
+    TextAttributes, TextDeltaOp, TextInsert, TypePath, TypeTarget, UndoStackId, YTypeKind,
 };
 
 use crate::{DocError, DocResult, schema::BlockSpec, validate_client_id};
@@ -214,6 +216,7 @@ pub struct PageDocSession {
     session: DocSession<SelectionSnapshot>,
     undo_stack_id: UndoStackId,
     blocks_target: TypeTarget,
+    registration_order: RefCell<order::RegistrationOrder>,
     surface_element_order: RefCell<BTreeMap<String, Vec<String>>>,
     table_extra_axis_ids: RefCell<BTreeMap<String, (u64, Vec<String>, Vec<String>)>>,
     revision: Cell<u64>,
@@ -242,6 +245,7 @@ impl PageDocSession {
             session,
             undo_stack_id,
             blocks_target,
+            registration_order: RefCell::default(),
             surface_element_order: RefCell::new(BTreeMap::new()),
             table_extra_axis_ids: RefCell::new(BTreeMap::new()),
             revision: Cell::new(0),
@@ -283,73 +287,6 @@ impl PageDocSession {
         commit
     }
 
-    /// Update and return per-surface first-integration key order for `prop:elements.value`,
-    /// preserving established order for surviving keys and appending newly integrated keys
-    /// sorted by `(Reverse(id.client), id.clock)` from `TypeIdentity::Item(id)` to match
-    /// Yjs 13.6.21 merged update encoding order (higher client IDs first, ascending clock per client).
-    pub(crate) fn refresh_surface_element_order(
-        &self,
-        surface_id: &str,
-        entries: &[(String, SessionReadValue)],
-    ) -> Vec<String> {
-        let present: BTreeMap<&str, (u64, u64)> = entries
-            .iter()
-            .map(|(k, v)| {
-                let key_order = match v {
-                    SessionReadValue::Map(TypeIdentity::Item(id)) => (id.client, id.clock),
-                    _ => (0, u64::MAX),
-                };
-                (k.as_str(), key_order)
-            })
-            .collect();
-        let mut map = self.surface_element_order.borrow_mut();
-        let order = map.entry(surface_id.to_string()).or_default();
-        order.retain(|k| present.contains_key(k.as_str()));
-        let existing: BTreeSet<String> = order.iter().cloned().collect();
-        let mut added: Vec<(&str, (u64, u64))> = present
-            .iter()
-            .filter(|(k, _)| !existing.contains(**k))
-            .map(|(&k, &ord)| (k, ord))
-            .collect();
-        added.sort_by(|a, b| {
-            b.1.0
-                .cmp(&a.1.0)
-                .then_with(|| a.1.1.cmp(&b.1.1))
-                .then_with(|| a.0.cmp(b.0))
-        });
-        order.extend(added.into_iter().map(|(k, _)| k.to_string()));
-        order.clone()
-    }
-
-    /// Refresh per-surface element orders across all `affine:surface` blocks currently in `blocks`.
-    pub(super) fn refresh_all_surface_orders(&self) {
-        let Ok(blocks) = self.session.read_map(&self.blocks_target) else {
-            return;
-        };
-        for (block_id, value) in blocks {
-            let SessionReadValue::Map(block_ident) = value else {
-                continue;
-            };
-            let block_target = TypeTarget::Identity(block_ident);
-            let is_surface = matches!(
-                self.session.get_map_value(&block_target, "sys:flavour"),
-                Ok(Some(SessionReadValue::Any(Any::String(f)))) if f == "affine:surface"
-            );
-            if !is_surface {
-                continue;
-            }
-            if let Ok(Some(SessionReadValue::Map(elems_ident))) =
-                self.session.get_map_value(&block_target, "prop:elements")
-                && let Ok(Some(SessionReadValue::Map(val_ident))) = self
-                    .session
-                    .get_map_value(&TypeTarget::Identity(elems_ident), "value")
-                && let Ok(entries) = self.session.read_map(&TypeTarget::Identity(val_ident))
-            {
-                self.refresh_surface_element_order(&block_id, &entries);
-            }
-        }
-    }
-
     pub fn guid(&self) -> &str {
         self.session.guid()
     }
@@ -373,6 +310,10 @@ impl PageDocSession {
 
     pub fn inner_mut(&mut self) -> &mut DocSession<SelectionSnapshot> {
         self.last_text_deletion = None;
+        if self.session.tx_depth() == 0 {
+            self.sync_raw_registration();
+            self.registration_order.get_mut().raw_mutation = true;
+        }
         self.invalidate_after_inner_mut();
         &mut self.session
     }
@@ -397,8 +338,16 @@ impl PageDocSession {
     /// Apply a remote V1 update and collect any secondary `FormattingCleanup`
     /// commits so the caller can broadcast them back to the room.
     pub fn apply_remote_update_v1(&mut self, bytes: &[u8]) -> DocResult<RemoteApplyResult> {
+        self.sync_raw_registration();
+        let state = StateVector::decode_v1(self.session.encode_state_vector_v1()?)?;
+        let headers = v1_order::scan_update(bytes)?;
         let commits = self.session.apply_update_v1(bytes)?;
+        self.registration_order
+            .get_mut()
+            .v1_order
+            .ingest_remote_v1(headers, state);
         self.record_revision(&commits);
+        self.registration_order.get_mut().v1_order.clear_batch();
         self.refresh_all_surface_orders();
         let outbound_updates = commits
             .iter()

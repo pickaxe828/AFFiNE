@@ -157,6 +157,7 @@ fn outbound_refs_table_driven_golden_fixtures() {
             name: "mixed inline mentions, embeds, database, and exclusions",
             snapshot: PageSnapshot {
                 doc_id: "doc-src".into(),
+                surface_ref_registration: Default::default(),
                 root: Some(BlockNode {
                     id: "b-page".into(),
                     flavour: "affine:page".into(),
@@ -203,6 +204,7 @@ fn outbound_refs_table_driven_golden_fixtures() {
             name: "same target via different kinds stays distinct",
             snapshot: PageSnapshot {
                 doc_id: "doc-src".into(),
+                surface_ref_registration: Default::default(),
                 root: Some(BlockNode {
                     id: "b-page".into(),
                     flavour: "affine:page".into(),

@@ -493,6 +493,7 @@ mod tests {
         };
         let snapshot = PageSnapshot {
             doc_id: "doc".into(),
+            surface_ref_registration: Default::default(),
             root: None,
             detached: Vec::new(),
         };

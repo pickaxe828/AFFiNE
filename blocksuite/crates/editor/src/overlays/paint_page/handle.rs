@@ -569,6 +569,7 @@ mod tests {
         );
         let snapshot = PageSnapshot {
             doc_id: "doc:handle".to_string(),
+            surface_ref_registration: Default::default(),
             root: Some(node(
                 "page",
                 BlockContent::Page {

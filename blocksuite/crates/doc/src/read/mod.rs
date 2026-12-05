@@ -5,7 +5,10 @@
 //! [`BlockNode`]s. Each node carries a typed [`BlockContent`] for rendering plus the
 //! normalized JSON of every `prop:*` entry, so no property is dropped on the way.
 
-use std::collections::{BTreeMap, BTreeSet};
+use std::{
+    collections::{BTreeMap, BTreeSet},
+    sync::Arc,
+};
 
 use serde_json::Value as JsonValue;
 use y_octo::{Any, SessionReadValue, TextDeltaOp, TextInsert, TypeTarget};
@@ -308,6 +311,14 @@ impl BlockNode {
     }
 }
 
+/// The block and element registration order used by the document reference menus.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct SurfaceRefRegistration {
+    pub frame_ids: Arc<[String]>,
+    pub surface_id: Option<String>,
+    pub group_ids: Arc<[String]>,
+}
+
 /// Read snapshot of one page document.
 #[derive(Debug, Clone, PartialEq)]
 pub struct PageSnapshot {
@@ -316,6 +327,8 @@ pub struct PageSnapshot {
     pub root: Option<BlockNode>,
     /// Blocks present in `blocks` but not reachable from `root`, as subtrees ordered by id.
     pub detached: Vec<BlockNode>,
+    /// Session order for reference menus. Canvas elements carry their own paint order.
+    pub surface_ref_registration: Arc<SurfaceRefRegistration>,
 }
 
 impl PageSnapshot {
@@ -403,6 +416,7 @@ impl PageDocSession {
             doc_id: self.guid().to_string(),
             root,
             detached,
+            surface_ref_registration: self.surface_ref_registration(),
         })
     }
 }
@@ -593,27 +607,27 @@ impl SnapshotReader<'_> {
             "affine:database" => {
                 BlockContent::Database(self.read_database(block, props, children)?)
             }
-            flavour if ExternalEmbedKind::from_flavour(flavour).is_some() => {
-                BlockContent::ExternalEmbed {
-                    kind: ExternalEmbedKind::from_flavour(flavour).unwrap(),
+            flavour => match ExternalEmbedKind::from_flavour(flavour) {
+                Some(kind) => BlockContent::ExternalEmbed {
+                    kind,
                     url: string(entries.get("prop:url")).unwrap_or_default(),
                     title: string(entries.get("prop:title")),
                     description: string(entries.get("prop:description")),
                     html: string(entries.get("prop:html")),
                     caption: string(entries.get("prop:caption")).unwrap_or_default(),
-                }
-            }
-            _ => BlockContent::Unknown(UnknownBlock {
-                id: id.to_string(),
-                flavour: block.flavour.clone(),
-                version: block.version,
-                children: block.children.clone(),
-                prop_keys: entries
-                    .keys()
-                    .filter(|key| key.starts_with("prop:"))
-                    .cloned()
-                    .collect(),
-            }),
+                },
+                None => BlockContent::Unknown(UnknownBlock {
+                    id: id.to_string(),
+                    flavour: block.flavour.clone(),
+                    version: block.version,
+                    children: block.children.clone(),
+                    prop_keys: entries
+                        .keys()
+                        .filter(|key| key.starts_with("prop:"))
+                        .cloned()
+                        .collect(),
+                }),
+            },
         })
     }
 

@@ -261,6 +261,7 @@ mod tests {
     fn notes_snapshot(notes: Vec<BlockNode>) -> PageSnapshot {
         PageSnapshot {
             doc_id: "doc:notes-badge".into(),
+            surface_ref_registration: Default::default(),
             root: Some(BlockNode {
                 id: "page".into(),
                 flavour: "affine:page".into(),

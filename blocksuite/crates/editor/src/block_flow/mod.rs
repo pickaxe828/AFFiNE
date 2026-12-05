@@ -709,6 +709,7 @@ mod tests {
 
         let snapshot = PageSnapshot {
             doc_id: "doc:rtl-test".to_string(),
+            surface_ref_registration: Default::default(),
             root: Some(make_node(
                 "page-1",
                 "affine:page",

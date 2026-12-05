@@ -712,6 +712,7 @@ mod pane_dismissal_tests {
         fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
             let snapshot = PageSnapshot {
                 doc_id: "doc".into(),
+                surface_ref_registration: Default::default(),
                 root: None,
                 detached: vec![],
             };

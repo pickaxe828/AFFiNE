@@ -750,6 +750,7 @@ mod tests {
         };
         let snap = PageSnapshot {
             doc_id: "doc:host".into(),
+            surface_ref_registration: Default::default(),
             root: Some(BlockNode {
                 id: "page-1".into(),
                 flavour: "affine:page".into(),

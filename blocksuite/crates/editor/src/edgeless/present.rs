@@ -123,6 +123,7 @@ mod tests {
         };
         let snapshot = PageSnapshot {
             doc_id: "doc".into(),
+            surface_ref_registration: Default::default(),
             root: None,
             detached: vec![
                 frame("A", None, "a2"),

@@ -6,12 +6,12 @@
 
 use std::rc::Rc;
 
-use blocksuite_playground_doc::read::{BlockContent, PageSnapshot, SurfaceElementKind};
+use blocksuite_playground_doc::read::PageSnapshot;
 use ui::SharedString;
 
 use super::{
     KeyboardToolbarAction, KeyboardToolbarDateKind, KeyboardToolbarPanel, SlashCommand,
-    slash_item_const, surface_ref_key,
+    SurfaceRefFrameOrder, registered_surface_refs, slash_item_const, surface_ref_key,
 };
 
 /// Whether the current native Page editor registers and supports creating `flavour`.
@@ -532,49 +532,18 @@ impl<'a> From<&'a DocTargetTile> for ToolPanelTile<'a> {
     }
 }
 
-fn doc_target(prefix: &str, id: &str, title: &str, icon: &'static str) -> DocTargetTile {
-    let kind = if prefix == "frame" { "Frame" } else { "Group" };
-    DocTargetTile {
-        row_id: format!("{prefix}_{id}"),
-        name: format!("{kind}: {title}").into(),
-        icon,
-        action: KeyboardToolbarAction::Slash(SlashCommand::SurfaceRef(surface_ref_key(id))),
-    }
-}
-
-/// `documentGroupFrameToolGroup` (`config.ts:697-750`): the frames in document order
-/// (`store.getBlocksByFlavour('affine:frame')`), then the groups in surface order
-/// (`getElementsByType('group')`). One walk of the snapshot, no canvas geometry.
+/// The frames in registration order, then the first surface's groups in registration order.
 pub fn document_group_frame_tiles(snapshot: &PageSnapshot) -> Rc<[DocTargetTile]> {
-    let mut frames = Vec::new();
-    let mut groups = Vec::new();
-    let reachable = snapshot.root.iter().map(|node| (node, true));
-    let detached = snapshot.detached.iter().map(|node| (node, false));
-    for (tree, is_root) in reachable.chain(detached) {
-        for node in tree.walk() {
-            match &node.content {
-                BlockContent::Frame { title, .. } => {
-                    frames.push(doc_target("frame", &node.id, &title.plain, "FrameIcon"));
-                }
-                BlockContent::Surface { elements, .. } if is_root => {
-                    groups.extend(elements.iter().filter_map(|element| {
-                        let SurfaceElementKind::Group { title, .. } = &element.kind else {
-                            return None;
-                        };
-                        Some(doc_target(
-                            "group",
-                            &element.id,
-                            &title.plain,
-                            "GroupingIcon",
-                        ))
-                    }));
-                }
-                _ => {}
-            }
-        }
-    }
-    frames.extend(groups);
-    frames.into()
+    registered_surface_refs(snapshot, SurfaceRefFrameOrder::Registration)
+        .map(|target| DocTargetTile {
+            row_id: target.row_id(),
+            name: target.name().into(),
+            icon: target.icon,
+            action: KeyboardToolbarAction::Slash(SlashCommand::SurfaceRef(surface_ref_key(
+                target.id,
+            ))),
+        })
+        .collect()
 }
 
 /// The non-empty `moreToolPanel` groups with their visible items, borrowing the static

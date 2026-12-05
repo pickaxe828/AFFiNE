@@ -73,6 +73,7 @@ fn shape(label: &str) -> SurfaceElement {
 fn snapshot(elements: Vec<SurfaceElement>) -> PageSnapshot {
     PageSnapshot {
         doc_id: "board".into(),
+        surface_ref_registration: Default::default(),
         root: Some(BlockNode {
             id: "page".into(),
             flavour: "affine:page".into(),

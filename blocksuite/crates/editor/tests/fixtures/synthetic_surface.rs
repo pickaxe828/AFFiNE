@@ -87,6 +87,7 @@ pub fn seed_board(label: &str) -> PageSnapshot {
     };
     PageSnapshot {
         doc_id: "synthetic_board_250".into(),
+        surface_ref_registration: Default::default(),
         root: Some(BlockNode {
             id: "synthetic-page".into(),
             flavour: "affine:page".into(),

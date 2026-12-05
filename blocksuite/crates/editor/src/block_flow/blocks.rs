@@ -783,6 +783,7 @@ mod tests {
                         };
                         let snap = PageSnapshot {
                             doc_id: "code-test".into(),
+                            surface_ref_registration: Default::default(),
                             root: Some(root),
                             detached: Vec::new(),
                         };

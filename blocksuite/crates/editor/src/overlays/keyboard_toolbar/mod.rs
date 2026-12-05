@@ -21,7 +21,11 @@ pub use config::{
     document_group_frame_tiles, is_flavour_supported,
 };
 
-use super::{Overlays, SlashCommand, slash::surface_ref_key, slash_item_const};
+use super::{
+    Overlays, SlashCommand,
+    slash::{SurfaceRefFrameOrder, registered_surface_refs, surface_ref_key},
+    slash_item_const,
+};
 use config::{more_tool_groups, panel_layout};
 
 /// Minimum touch target dimension for every mobile keyboard toolbar button (44x44 pt).
@@ -861,6 +865,13 @@ mod tests {
         };
         PageSnapshot {
             doc_id: doc_id.into(),
+            surface_ref_registration: std::sync::Arc::new(
+                blocksuite_playground_doc::read::SurfaceRefRegistration {
+                    frame_ids: frames.iter().map(|(id, _)| (*id).to_owned()).collect(),
+                    surface_id: Some("surface".into()),
+                    group_ids: groups.iter().map(|(id, _)| (*id).to_owned()).collect(),
+                },
+            ),
             root: Some(BlockNode {
                 id: "root".into(),
                 flavour: "affine:page".into(),
@@ -902,6 +913,121 @@ mod tests {
                 KeyboardToolbarAction::Slash(SlashCommand::SurfaceRef(surface_ref_key(first)))
             );
         }
+    }
+
+    #[test]
+    fn surface_ref_menus_follow_live_registration_presentation_and_title_revisions()
+    -> blocksuite_playground_doc::DocResult {
+        use blocksuite_playground_doc::{
+            schema::{BlockSpec, SurfaceElementSpec},
+            session::PageDocSession,
+        };
+
+        let mut page = PageDocSession::new("menu-order", 42)?;
+        page.add_block(
+            "root",
+            BlockSpec::Page {
+                title: "Order".into(),
+            },
+            None,
+            None,
+            0,
+        )?;
+        page.add_block("surface", BlockSpec::Surface, Some("root"), None, 0)?;
+        for (id, parent) in [("B", Some("surface")), ("A", None)] {
+            page.add_block(
+                id,
+                BlockSpec::Frame {
+                    title: id.into(),
+                    xywh: None,
+                    presentation_index: Some("a1".into()),
+                },
+                parent,
+                None,
+                0,
+            )?;
+        }
+        for (id, index) in [("10", "a1"), ("2", "a0")] {
+            page.add_surface_element(
+                "surface",
+                id,
+                index,
+                SurfaceElementSpec::Group {
+                    seed: 1,
+                    title: id.into(),
+                    children: vec![],
+                },
+                0,
+            )?;
+        }
+
+        let mut overlays = Overlays::new();
+        let mut names_for = |page: &PageDocSession| -> blocksuite_playground_doc::DocResult<_> {
+            let snapshot = page.read_page_snapshot()?;
+            overlays.set_keyboard_toolbar_capabilities(KeyboardToolbarCapabilities {
+                snapshot_rev: page.revision(),
+                ..Default::default()
+            });
+            let more = overlays.keyboard_doc_targets(&snapshot);
+            let slash = crate::overlays::slash_surface_refs(&snapshot)
+                .into_iter()
+                .map(|row| row.title)
+                .collect::<Vec<_>>();
+            Ok((more, slash))
+        };
+
+        let (more, slash) = names_for(&page)?;
+        assert_eq!(
+            names(&more),
+            ["Frame: B", "Frame: A", "Group: 10", "Group: 2"]
+        );
+        assert_eq!(slash, names(&more));
+        assert!(Rc::ptr_eq(&more, &names_for(&page)?.0));
+
+        page.delete_block_subtree("surface", "B", 1000)?;
+        let (more, slash) = names_for(&page)?;
+        assert_eq!(names(&more), ["Frame: A", "Group: 10", "Group: 2"]);
+        assert_eq!(slash, names(&more));
+        page.add_block(
+            "B",
+            BlockSpec::Frame {
+                title: "B".into(),
+                xywh: None,
+                presentation_index: Some("a0".into()),
+            },
+            Some("surface"),
+            None,
+            2000,
+        )?;
+        let (more, slash) = names_for(&page)?;
+        assert_eq!(
+            names(&more),
+            ["Frame: A", "Frame: B", "Group: 10", "Group: 2"]
+        );
+        assert_eq!(slash, ["Frame: B", "Frame: A", "Group: 10", "Group: 2"]);
+
+        page.set_block_title_text("A", "Renamed frame", 3000)?;
+        page.set_surface_element_text("surface", "10", "title", "Renamed group", 4000)?;
+        let (more, slash) = names_for(&page)?;
+        assert_eq!(
+            names(&more),
+            [
+                "Frame: Renamed frame",
+                "Frame: B",
+                "Group: Renamed group",
+                "Group: 2"
+            ]
+        );
+        assert_eq!(
+            slash,
+            [
+                "Frame: B",
+                "Frame: Renamed frame",
+                "Group: Renamed group",
+                "Group: 2"
+            ]
+        );
+        Ok(())
     }
 
     #[test]

@@ -59,6 +59,7 @@ impl PageDocSession {
             return;
         }
         self.bump_revision();
+        self.record_registration(commits);
         let mut cache = self.table_extra_axis_ids.borrow_mut();
         if cache.is_empty() {
             return;

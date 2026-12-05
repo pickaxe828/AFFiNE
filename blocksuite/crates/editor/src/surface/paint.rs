@@ -1291,6 +1291,7 @@ mod incremental_tests {
         );
         PageSnapshot {
             doc_id: doc_id.into(),
+            surface_ref_registration: Default::default(),
             root: Some(block(
                 "page",
                 "affine:page",

@@ -817,6 +817,7 @@ mod tests {
         };
         let snapshot = PageSnapshot {
             doc_id: "doc:board".into(),
+            surface_ref_registration: Default::default(),
             root: Some(BlockNode {
                 id: "root".into(),
                 flavour: "affine:page".into(),
@@ -898,6 +899,7 @@ mod tests {
 
         let snap = PageSnapshot {
             doc_id: "doc:board".into(),
+            surface_ref_registration: Default::default(),
             root: Some(root),
             detached: Vec::new(),
         };
@@ -914,6 +916,7 @@ mod tests {
     ) -> Rc<PageSnapshot> {
         Rc::new(PageSnapshot {
             doc_id: "doc".into(),
+            surface_ref_registration: Default::default(),
             root: Some(BlockNode {
                 id: "root".into(),
                 flavour: "affine:page".into(),

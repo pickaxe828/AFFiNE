@@ -8,8 +8,8 @@ use ui::{AnyElement, Context, Window, div, prelude::*};
 use crate::PlaygroundView;
 
 use super::{
-    EdgelessCanvasState, EdgelessRenderInput, PreparedEdgelessScene, WorldRect,
-    build_edgeless_layer_prepared, collect_frame_children, find_surface_element, rotated_bounds,
+    EdgelessCanvasState, EdgelessRenderInput, PreparedEdgelessScene, build_edgeless_layer_prepared,
+    collect_frame_children, find_surface_element,
 };
 
 #[cfg(not(target_family = "wasm"))]
@@ -22,7 +22,7 @@ use {
 };
 
 #[cfg(not(target_family = "wasm"))]
-use super::EdgelessCamera;
+use super::{EdgelessCamera, WorldRect, rotated_bounds};
 
 #[cfg_attr(not(target_family = "wasm"), allow(dead_code))]
 const WEB_UNAVAILABLE_TOAST: &str =

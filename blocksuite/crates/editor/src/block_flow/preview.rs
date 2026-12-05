@@ -709,6 +709,7 @@ mod tests {
         root.children.push(node("block", content));
         PageSnapshot {
             doc_id: "doc".to_string(),
+            surface_ref_registration: Default::default(),
             root: Some(root),
             detached: Vec::new(),
         }
@@ -758,6 +759,7 @@ mod tests {
         }
         let empty = PageSnapshot {
             doc_id: "doc".to_string(),
+            surface_ref_registration: Default::default(),
             root: None,
             detached: Vec::new(),
         };

@@ -251,6 +251,7 @@ mod tests {
         };
         PageSnapshot {
             doc_id: source_id.into(),
+            surface_ref_registration: Default::default(),
             root: Some(BlockNode {
                 id: "b-p1".into(),
                 flavour: "affine:paragraph".into(),

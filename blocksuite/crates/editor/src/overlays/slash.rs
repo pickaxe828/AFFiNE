@@ -1,6 +1,8 @@
 //! Slash `/` menu filtering, row layout, and state.
 //! Item definitions live in `slash_items.rs`; the 800 ms preview card lives in `slash_preview.rs`.
 
+use std::collections::HashMap;
+
 use blocksuite_playground_doc::{
     read::{
         BlockContent, ExternalEmbedKind, PageSnapshot, SurfaceElementKind, TextAlign as BlockAlign,
@@ -93,37 +95,121 @@ pub fn surface_ref_key(id: &str) -> u64 {
     })
 }
 
-/// The frames (in presentation order) and then the groups (in canvas order) of `snapshot`.
-pub fn slash_surface_refs(snapshot: &PageSnapshot) -> Vec<SlashSurfaceRef> {
-    let frames = crate::edgeless::presentation_frames(snapshot)
-        .into_iter()
-        .map(|frame| SlashSurfaceRef {
-            row_id: format!("frame_{}", frame.id),
-            title: format!("Frame: {}", frame.title),
-            icon: "FrameIcon",
-            reference: frame.id,
-            ref_flavour: "affine:frame",
-        });
-    let groups = snapshot
-        .root
+#[derive(Clone, Copy)]
+pub(super) enum SurfaceRefFrameOrder {
+    Registration,
+    Presentation,
+}
+
+pub(super) struct RegisteredSurfaceRef<'a> {
+    pub id: &'a str,
+    title: &'a str,
+    pub icon: &'static str,
+    ref_flavour: &'static str,
+}
+
+impl RegisteredSurfaceRef<'_> {
+    pub fn row_id(&self) -> String {
+        let prefix = if self.ref_flavour == "affine:frame" {
+            "frame"
+        } else {
+            "group"
+        };
+        format!("{prefix}_{}", self.id)
+    }
+
+    pub fn name(&self) -> String {
+        let kind = if self.ref_flavour == "affine:frame" {
+            "Frame"
+        } else {
+            "Group"
+        };
+        format!("{kind}: {}", self.title)
+    }
+}
+
+pub(super) fn registered_surface_refs(
+    snapshot: &PageSnapshot,
+    frame_order: SurfaceRefFrameOrder,
+) -> impl Iterator<Item = RegisteredSurfaceRef<'_>> {
+    let registration = &snapshot.surface_ref_registration;
+    let mut frames = HashMap::with_capacity(registration.frame_ids.len());
+    let mut groups = HashMap::with_capacity(registration.group_ids.len());
+    if !registration.frame_ids.is_empty() || !registration.group_ids.is_empty() {
+        for node in snapshot
+            .root
+            .iter()
+            .chain(&snapshot.detached)
+            .flat_map(|node| node.walk())
+        {
+            match &node.content {
+                BlockContent::Frame { title, .. } => {
+                    let prop = |key| node.props.get(key).and_then(|value| value.as_str());
+                    let presentation_key =
+                        prop("prop:presentationIndex").filter(|key| !key.is_empty());
+                    let key = presentation_key.unwrap_or_else(|| prop("prop:index").unwrap_or(""));
+                    frames.insert(
+                        node.id.as_str(),
+                        ((presentation_key.is_none(), key), title.plain.as_str()),
+                    );
+                }
+                BlockContent::Surface { elements, .. }
+                    if registration.surface_id.as_ref() == Some(&node.id) =>
+                {
+                    groups.extend(elements.iter().filter_map(|element| match &element.kind {
+                        SurfaceElementKind::Group { title, .. } => {
+                            Some((element.id.as_str(), title.plain.as_str()))
+                        }
+                        _ => None,
+                    }));
+                }
+                _ => {}
+            }
+        }
+    }
+
+    let mut ordered_frames: Vec<_> = registration
+        .frame_ids
         .iter()
-        .flat_map(|root| root.walk())
-        .filter_map(|node| match &node.content {
-            BlockContent::Surface { elements, .. } => Some(elements),
-            _ => None,
+        .filter_map(|id| {
+            let &(key, title) = frames.get(id.as_str())?;
+            Some((
+                key,
+                RegisteredSurfaceRef {
+                    id,
+                    title,
+                    icon: "FrameIcon",
+                    ref_flavour: "affine:frame",
+                },
+            ))
         })
-        .flatten()
-        .filter_map(|element| match &element.kind {
-            SurfaceElementKind::Group { title, .. } => Some(SlashSurfaceRef {
-                row_id: format!("group_{}", element.id),
-                title: format!("Group: {}", title.plain),
+        .collect();
+    if matches!(frame_order, SurfaceRefFrameOrder::Presentation) {
+        ordered_frames.sort_by_key(|(key, _)| *key);
+    }
+    ordered_frames.into_iter().map(|(_, frame)| frame).chain(
+        registration.group_ids.iter().filter_map(move |id| {
+            Some(RegisteredSurfaceRef {
+                id,
+                title: groups.get(id.as_str())?,
                 icon: "GroupingIcon",
-                reference: element.id.clone(),
                 ref_flavour: "group",
-            }),
-            _ => None,
-        });
-    frames.chain(groups).collect()
+            })
+        }),
+    )
+}
+
+/// The frames in presentation order, then the first surface's groups in registration order.
+pub fn slash_surface_refs(snapshot: &PageSnapshot) -> Vec<SlashSurfaceRef> {
+    registered_surface_refs(snapshot, SurfaceRefFrameOrder::Presentation)
+        .map(|target| SlashSurfaceRef {
+            row_id: target.row_id(),
+            title: target.name(),
+            icon: target.icon,
+            reference: target.id.to_owned(),
+            ref_flavour: target.ref_flavour,
+        })
+        .collect()
 }
 
 /// The `Date` item text: `YYYY-MM-DD`, or `YYYY-MM-DD HH:MM` for `Now`, in local time
